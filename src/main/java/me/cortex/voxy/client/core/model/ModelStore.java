@@ -1,8 +1,9 @@
 package me.cortex.voxy.client.core.model;
 
 import me.cortex.voxy.client.core.RenderResourceReuse;
-import me.cortex.voxy.client.core.gl.GlBuffer;
 import me.cortex.voxy.client.core.gl.GlTexture;
+import me.cortex.voxy.client.core.gpu.IGpuBuffer;
+import me.cortex.voxy.client.core.gpu.RenderBackendFactory;
 import me.cortex.voxy.common.util.GlobalCleaner;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.texture.TextureAtlas;
@@ -25,14 +26,14 @@ import static org.lwjgl.opengl.GL45.glBindTextureUnit;
 public class ModelStore {
     public static final int MODEL_SIZE = 64;
     private Cleaner.Cleanable ref;
-    final GlBuffer modelBuffer;
-    final GlBuffer modelColourBuffer;
+    final IGpuBuffer modelBuffer;
+    final IGpuBuffer modelColourBuffer;
     final GlTexture textures;
     public final int blockSampler = glGenSamplers();
 
     public ModelStore() {
-        this.modelBuffer = new GlBuffer(MODEL_SIZE * (1<<16)).name("ModelData");
-        this.modelColourBuffer = new GlBuffer(4 * (1<<16)).name("ModelColour");
+        this.modelBuffer = RenderBackendFactory.get().createBuffer(MODEL_SIZE * (1<<16)).name("ModelData");
+        this.modelColourBuffer = RenderBackendFactory.get().createBuffer(4 * (1<<16)).name("ModelColour");
         var tex = this.textures = RenderResourceReuse.getOrCreateModelStoreTextureAtlas();
         this.ref = GlobalCleaner.CLEANER.register(this, ()->RenderResourceReuse.giveBackModelStoreTextureAtlas(tex));
 
@@ -57,8 +58,8 @@ public class ModelStore {
 
 
     public void bind(int modelBindingIndex, int colourBindingIndex, int textureBindingIndex) {
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, modelBindingIndex, this.modelBuffer.id);
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, colourBindingIndex, this.modelColourBuffer.id);
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, modelBindingIndex, this.modelBuffer.id());
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, colourBindingIndex, this.modelColourBuffer.id());
         glBindTextureUnit(textureBindingIndex, this.textures.id);
         glBindSampler(textureBindingIndex, this.blockSampler);
     }
