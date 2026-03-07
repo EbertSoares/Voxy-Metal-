@@ -6,10 +6,14 @@ import static org.lwjgl.opengl.ARBMapBufferRange.GL_MAP_WRITE_BIT;
 import static org.lwjgl.opengl.GL15.glDeleteBuffers;
 import static org.lwjgl.opengl.GL45C.*;
 
-public class GlPersistentMappedBuffer extends TrackedObject {
+public class GlPersistentMappedBuffer extends TrackedObject implements me.cortex.voxy.client.core.gpu.IGpuPersistentBuffer {
     public final int id;
     private final long size;
     private final long addr;
+
+    @Override
+    public int id() { return this.id; }
+
     public GlPersistentMappedBuffer(long size, int flags) {
         this.id = glCreateBuffers();
         this.size = size;
