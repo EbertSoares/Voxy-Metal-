@@ -1,7 +1,9 @@
 package me.cortex.voxy.client.core.rendering.util;
 
-import me.cortex.voxy.client.core.gl.GlFramebuffer;
-import me.cortex.voxy.client.core.gl.GlTexture;
+import me.cortex.voxy.client.core.gl.GLCompat;
+import me.cortex.voxy.client.core.gpu.IGpuFramebuffer;
+import me.cortex.voxy.client.core.gpu.IGpuTexture;
+import me.cortex.voxy.client.core.gpu.RenderBackendFactory;
 import org.lwjgl.system.MemoryStack;
 
 import static org.lwjgl.opengl.ARBDirectStateAccess.nglClearNamedFramebufferfv;
@@ -12,8 +14,8 @@ import static org.lwjgl.opengl.GL30C.*;
 
 public class DepthFramebuffer {
     private final int depthType;
-    private GlTexture depthBuffer;
-    public final GlFramebuffer framebuffer = new GlFramebuffer();
+    private IGpuTexture depthBuffer;
+    public final IGpuFramebuffer framebuffer = RenderBackendFactory.get().createFramebuffer();
 
     public DepthFramebuffer() {
         this(GL_DEPTH_COMPONENT24);
@@ -28,7 +30,7 @@ public class DepthFramebuffer {
             if (this.depthBuffer != null) {
                 this.depthBuffer.free();
             }
-            this.depthBuffer = new GlTexture().store(this.depthType, 1, width, height);
+            this.depthBuffer = RenderBackendFactory.get().createTexture().store(this.depthType, 1, width, height);
             //glTextureParameteri(this.depthBuffer.id, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
             //glTextureParameteri(this.depthBuffer.id, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
             this.framebuffer.bind(this.getDepthAttachmentType(), this.depthBuffer).verify();
@@ -42,18 +44,16 @@ public class DepthFramebuffer {
     }
 
     public void clear(float depth) {
-        try (var stack = MemoryStack.stackPush()) {
-            nglClearNamedFramebufferfv(this.framebuffer.id, GL_DEPTH, 0, stack.nfloat(depth));
-        }
+        GLCompat.clearDepthFramebuffer(this.framebuffer.id(), depth);
     }
 
     public void clearStencil(int to) {
         try (var stack = MemoryStack.stackPush()) {
-            nglClearNamedFramebufferiv(this.framebuffer.id, GL_STENCIL, 0, stack.nint(to));
+            nglClearNamedFramebufferiv(this.framebuffer.id(), GL_STENCIL, 0, stack.nint(to));
         }
     }
 
-    public GlTexture getDepthTex() {
+    public IGpuTexture getDepthTex() {
         return this.depthBuffer;
     }
 
@@ -65,7 +65,7 @@ public class DepthFramebuffer {
     }
 
     public void bind() {
-        glBindFramebuffer(GL_FRAMEBUFFER, this.framebuffer.id);
+        glBindFramebuffer(GL_FRAMEBUFFER, this.framebuffer.id());
     }
 
     public int getFormat() {

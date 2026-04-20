@@ -1,8 +1,8 @@
 package me.cortex.voxy.client.core.model;
 
 import me.cortex.voxy.client.core.RenderResourceReuse;
-import me.cortex.voxy.client.core.gl.GlTexture;
 import me.cortex.voxy.client.core.gpu.IGpuBuffer;
+import me.cortex.voxy.client.core.gpu.IGpuTexture;
 import me.cortex.voxy.client.core.gpu.RenderBackendFactory;
 import me.cortex.voxy.common.util.GlobalCleaner;
 import net.minecraft.client.Minecraft;
@@ -28,7 +28,7 @@ public class ModelStore {
     private Cleaner.Cleanable ref;
     final IGpuBuffer modelBuffer;
     final IGpuBuffer modelColourBuffer;
-    final GlTexture textures;
+    final IGpuTexture textures;
     public final int blockSampler = glGenSamplers();
 
     public ModelStore() {
@@ -60,7 +60,7 @@ public class ModelStore {
     public void bind(int modelBindingIndex, int colourBindingIndex, int textureBindingIndex) {
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, modelBindingIndex, this.modelBuffer.id());
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, colourBindingIndex, this.modelColourBuffer.id());
-        glBindTextureUnit(textureBindingIndex, this.textures.id);
+        bindTextureUnit(textureBindingIndex, this.textures.id());
         glBindSampler(textureBindingIndex, this.blockSampler);
     }
 }
