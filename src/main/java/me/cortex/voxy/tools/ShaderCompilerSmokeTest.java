@@ -50,6 +50,49 @@ public final class ShaderCompilerSmokeTest {
                 new ShaderCase("hiz/hiz.comp", RuntimeShaderCompiler.Stage.COMPUTE, empty, "hiz/hiz.comp (subgroups)"),
                 new ShaderCase("lod/gl46/cmdgen.comp", RuntimeShaderCompiler.Stage.COMPUTE, cmdgenA, "lod/gl46/cmdgen.comp + injected defines"),
                 new ShaderCase("lod/hierarchical/debug/setup.comp", RuntimeShaderCompiler.Stage.COMPUTE, empty, "lod/hierarchical/debug/setup.comp"),
+                new ShaderCase("util/scatter.comp", RuntimeShaderCompiler.Stage.COMPUTE,
+                        Map.of("INPUT_BUFFER_BINDING", "0", "OUTPUT_BUFFER1_BINDING", "1", "OUTPUT_BUFFER2_BINDING", "2", "PUSH_BINDING", "14"),
+                        "util/scatter.comp (M9 — UBO push)"),
+                new ShaderCase("util/memcpy.comp", RuntimeShaderCompiler.Stage.COMPUTE,
+                        Map.of("INPUT_HEADER_BUFFER_BINDING", "0", "INPUT_DATA_BUFFER_BINDING", "1", "OUTPUT_BUFFER_BINDING", "2"),
+                        "util/memcpy.comp"),
+                new ShaderCase("bakery/position_tex.vsh", RuntimeShaderCompiler.Stage.VERTEX,
+                        Map.of("PUSH_BINDING", "14"),
+                        "bakery/position_tex.vsh (M9 — UBO push)"),
+                new ShaderCase("bakery/position_tex.fsh", RuntimeShaderCompiler.Stage.FRAGMENT, empty,
+                        "bakery/position_tex.fsh (M9 — binding-based sampler)"),
+                // MDIC's terrain shaders — realistic defines for the non-Iris,
+                // non-debug, no-NV-barrycoords path (the configuration Voxy on
+                // Mac will run with first).
+                new ShaderCase("lod/gl46/quads3.vert", RuntimeShaderCompiler.Stage.VERTEX,
+                        Map.of(
+                                "NO_SHADE_FACE_TINT", "1.0",
+                                "UP_FACE_TINT", "1.0",
+                                "DOWN_FACE_TINT", "0.5",
+                                "Z_AXIS_FACE_TINT", "0.8",
+                                "X_AXIS_FACE_TINT", "0.6"),
+                        "lod/gl46/quads3.vert (MDIC terrain — non-Iris baseline)"),
+                new ShaderCase("lod/gl46/quads.frag", RuntimeShaderCompiler.Stage.FRAGMENT,
+                        Map.of(
+                                "MODEL_BUFFER_BINDING", "3"),
+                        "lod/gl46/quads.frag (MDIC terrain — non-Iris baseline)"),
+                // M9 — MDIC's compute pipelines (cmdgen already covered above).
+                new ShaderCase("util/prefixsum/simple.comp", RuntimeShaderCompiler.Stage.COMPUTE,
+                        Map.of("IO_BUFFER", "0"),
+                        "util/prefixsum/simple.comp (MDIC prefix-sum fallback)"),
+                new ShaderCase("util/prefixsum/inital3.comp", RuntimeShaderCompiler.Stage.COMPUTE,
+                        Map.of("IO_BUFFER", "0"),
+                        "util/prefixsum/inital3.comp (MDIC prefix-sum subgroup)"),
+                new ShaderCase("lod/gl46/buildtranslucents.comp", RuntimeShaderCompiler.Stage.COMPUTE,
+                        Map.of(
+                                "TRANSLUCENT_WRITE_BASE", "1024",
+                                "TRANSLUCENT_DISTANCE_BUFFER_BINDING", "5",
+                                "TRANSLUCENT_OFFSET", "500000"),
+                        "lod/gl46/buildtranslucents.comp"),
+                new ShaderCase("lod/gl46/cull/raster.vert", RuntimeShaderCompiler.Stage.VERTEX, empty,
+                        "lod/gl46/cull/raster.vert"),
+                new ShaderCase("lod/gl46/cull/raster.frag", RuntimeShaderCompiler.Stage.FRAGMENT, empty,
+                        "lod/gl46/cull/raster.frag"),
         };
 
         int passSpv = 0, failSpv = 0, passMsl = 0, failMsl = 0;
