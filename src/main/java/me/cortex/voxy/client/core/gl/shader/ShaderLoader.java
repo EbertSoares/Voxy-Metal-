@@ -17,6 +17,13 @@ public class ShaderLoader {
     public static String parse(String id) {
         var src =  "#version 460 core\n";
         src += String.join("\n", ShaderLoadingParser.parseRoot(Identifier.parse(id)));
+        // O compilador SPIR-V/MSL não aceita o printf de depuração sem a
+        // extensão específica. O caminho OpenGL legado já fazia esta remoção
+        // pelo processador do Shader.Builder; pipelines de backend chegam aqui
+        // diretamente e precisam do mesmo tratamento.
+        if (!me.cortex.voxy.client.core.rendering.util.PrintfDebugUtil.ENABLE_PRINTF_DEBUGGING) {
+            src = src.replace("printf", "//printf");
+        }
         return src;
     }
 
@@ -61,5 +68,22 @@ public class ShaderLoader {
                 throw new RuntimeException("Failed to read shader source for " + path, e);
             }
         }
+    }
+
+    /**
+     * Parse + strip {@code printf(...)} calls so the resulting source compiles
+     * through glslang/shaderc (which rejects printf without
+     * GL_EXT_debug_printf). The legacy
+     * {@code Shader.makeAuto(PrintfDebugUtil.PRINTF_processor)} flow applied
+     * this strip automatically; M9 callers that bypass Shader.Builder and
+     * feed source straight to {@code createComputePipeline}/
+     * {@code createGraphicsPipeline} use this method instead.
+     *
+     * Same text substitution as PrintfDebugUtil.PRINTF_processor when shader
+     * printf debugging is off (the default): every {@code printf} becomes
+     * {@code //printf}, commenting the rest of the line.
+     */
+    public static String parseAndStripPrintf(String id) {
+        return parse(id).replace("printf", "//printf");
     }
 }
