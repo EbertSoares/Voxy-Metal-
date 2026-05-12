@@ -21,7 +21,7 @@
     "minecraft.MixinFogRenderer",
     "minecraft.MixinLevelRenderer",
     "minecraft.MixinLevelRendererBridgeDemo",
-    "minecraft.MixinLevelRendererVoxyMetalComposite",
+    "minecraft.MixinMinecraft",
     "minecraft.MixinRenderSystem",
     "minecraft.session.MixinClientPacketListener",
     "minecraft.session.MixinMinecraft",
