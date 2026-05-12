@@ -1,6 +1,8 @@
 package me.cortex.voxy.client;
 
 import me.cortex.voxy.client.core.gl.Capabilities;
+import me.cortex.voxy.client.core.gpu.RenderBackend;
+import me.cortex.voxy.client.core.gpu.RenderBackendFactory;
 import me.cortex.voxy.client.core.rendering.util.SharedIndexBuffer;
 import me.cortex.voxy.common.Logger;
 import me.cortex.voxy.commonImpl.VoxyCommon;
@@ -27,7 +29,12 @@ public class VoxyClient implements ClientModInitializer {
             Logger.error("AMD broken depth sampler detected, voxy does not work correctly and has been disabled, this will hopefully be fixed in the future");
         }
 
-        boolean systemSupported = Capabilities.INSTANCE.compute && Capabilities.INSTANCE.indirectParameters && !Capabilities.INSTANCE.hasBrokenDepthSampler;
+        RenderBackend backend = RenderBackendFactory.get();
+        Logger.info("Render backend: " + backend.getType()
+                + " (compute=" + backend.hasCompute()
+                + ", indirectParameters=" + backend.hasIndirectParameters() + ")");
+
+        boolean systemSupported = backend.hasCompute() && backend.hasIndirectParameters() && !Capabilities.INSTANCE.hasBrokenDepthSampler;
         if (!systemSupported) {
              Logger.error("Voxy is unsupported on your system.");
         }
@@ -46,7 +53,37 @@ public class VoxyClient implements ClientModInitializer {
                 Logger.error("Failed to acquire exclusive voxy lock file, mod will be disabled");
                 systemSupported = false;
             }
+        }
 
+        // M9 transitional: even though MetalRenderBackend reports compute=true and
+        // indirectParameters=true, Voxy's render path (MDICSectionRenderer,
+        // HiZBuffer2, HierarchicalOcclusionTraverser, ChunkBoundRenderer,
+        // bakery, AbstractRenderPipeline) is still raw OpenGL DSA and aborts
+        // the JVM the first time the GL driver hits an unsupported call on
+        // Apple's frozen GL 4.1. Until that work lands (M9-M11 migration to
+        // the encoder API + IOSurface bridge), force-disable Voxy on
+        // non-OpenGL backends so the mixins find VoxyRenderSystem == null
+        // and Sodium's chunk render runs unmodified — the user sees normal
+        // close-distance MC + Sodium rendering instead of a blue screen.
+        // Feature flag to opt into the Metal render path. The flag exists
+        // separately from regular env vars so opting in is intentional —
+        // until the full MDIC encoder migration lands, this path produces
+        // a clear color via the IOSurfaceBridge, not actual LOD chunks.
+        boolean forceMetal = "1".equals(System.getenv("VOXY_FORCE_METAL"))
+                || "true".equals(System.getenv("VOXY_FORCE_METAL"))
+                || "true".equals(System.getProperty("voxy.forceMetal", "false"));
+
+        if (systemSupported && backend.getType() != me.cortex.voxy.client.core.gpu.BackendType.OPENGL) {
+            if (forceMetal) {
+                Logger.warn("[VOXY_FORCE_METAL] Enabling Voxy on " + backend.getType()
+                        + " backend via feature flag. Render output goes through the IOSurface bridge; "
+                        + "MDIC migration to ICB is still in progress so visible output is currently the "
+                        + "clear-color stub, not actual LOD chunks.");
+            } else {
+                Logger.warn("[M9 TRANSITIONAL] Voxy disabled on " + backend.getType()
+                        + " backend. Set VOXY_FORCE_METAL=1 to enable the (clear-color) Metal render path.");
+                systemSupported = false;
+            }
         }
 
         if (systemSupported) {

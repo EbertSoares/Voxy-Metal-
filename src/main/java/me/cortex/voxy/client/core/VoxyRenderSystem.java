@@ -74,6 +74,11 @@ public class VoxyRenderSystem {
     private final AbstractRenderPipeline pipeline;
     private final RenderProperties properties;
 
+    /** Accessor exposed for the Metal compositing mixin so it can read the IOSurface bridge. */
+    public AbstractRenderPipeline getPipeline() {
+        return this.pipeline;
+    }
+
     private static AbstractSectionRenderer.Factory<?,? extends IGeometryData> getRenderBackendFactory() {
         //TODO: need todo a thing where selects optimal section render based on if supports the pipeline and geometry data type
         return MDICSectionRenderer.FACTORY;
@@ -245,6 +250,13 @@ public class VoxyRenderSystem {
         if (viewport.width <= 0 || viewport.height <= 0) {
             Logger.error("Viewport width or height was zero, this is bad bad bad, exiting frame");
             return;//Only render on valid viewport
+        }
+
+        if (me.cortex.voxy.client.core.gpu.RenderBackendFactory.get().getType()
+                != me.cortex.voxy.client.core.gpu.BackendType.OPENGL) {
+            this.pipeline.preSetup(viewport);
+            this.pipeline.runPipeline(viewport, 0, 0, viewport.width, viewport.height);
+            return;
         }
 
         if (sourceDepthTexture == 0) {

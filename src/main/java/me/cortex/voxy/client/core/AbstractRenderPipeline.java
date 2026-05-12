@@ -105,7 +105,19 @@ public abstract class AbstractRenderPipeline extends TrackedObject {
         glDisable(GL_STENCIL_TEST);
     }
 
+    /** IOSurface bridge for the Metal render path. Lazy-allocated on first non-GL frame. */
+    private me.cortex.voxy.client.core.interop.IOSurfaceBridge metalBridge;
+    private int metalBridgeWidth;
+    private int metalBridgeHeight;
+    /** Animation counter for the placeholder Metal render. */
+    private int metalFrame;
+
     public void runPipeline(Viewport<?> viewport, int sourceDepthTexture, int sourceColourTexture, int srcWidth, int srcHeight) {
+        if (me.cortex.voxy.client.core.gpu.RenderBackendFactory.get().getType()
+                != me.cortex.voxy.client.core.gpu.BackendType.OPENGL) {
+            this.runPipelineMetalStub(viewport);
+            return;
+        }
         int depthTexture = this.setup(viewport, sourceDepthTexture, srcWidth, srcHeight);
 
         var rs = ((AbstractSectionRenderer)this.sectionRenderer);
@@ -233,7 +245,59 @@ public abstract class AbstractRenderPipeline extends TrackedObject {
         this.fb.free();
         this.sectionRenderer.free();
         this.depthStencilSetup.delete();
+        if (this.metalBridge != null) {
+            this.metalBridge.close();
+            this.metalBridge = null;
+        }
         super.free0();
+    }
+
+    /**
+     * Placeholder Metal-path render: ensure an IOSurfaceBridge sized to MC's
+     * framebuffer exists, begin a render pass against it, clear to an animated
+     * gradient so the user can verify Voxy's code is running on Metal. The
+     * full MDIC migration replaces the clear body with real LOD draws.
+     * <p>
+     * Returns the bridge so a compositing mixin can pull the GL texture name
+     * and blit it over MC's framebuffer.
+     */
+    private void runPipelineMetalStub(Viewport<?> viewport) {
+        int fbw = viewport.width;
+        int fbh = viewport.height;
+        if (fbw <= 0 || fbh <= 0) return;
+        var backend = me.cortex.voxy.client.core.gpu.RenderBackendFactory.get();
+        if (!(backend instanceof me.cortex.voxy.client.core.metal.MetalRenderBackend mrb)) return;
+
+        if (this.metalBridge == null || this.metalBridgeWidth != fbw || this.metalBridgeHeight != fbh) {
+            if (this.metalBridge != null) this.metalBridge.close();
+            this.metalBridge = me.cortex.voxy.client.core.interop.IOSurfaceBridge.create(
+                    mrb.device(), fbw, fbh,
+                    me.cortex.voxy.client.core.interop.IOSurfaceBridge.IOSurfaceFormat.BGRA8);
+            this.metalBridgeWidth  = fbw;
+            this.metalBridgeHeight = fbh;
+        }
+
+        this.metalFrame++;
+        float t = (this.metalFrame % 240) / 240.0f;
+        // Magenta-ish sweep so the bridge output is unmistakably Voxy's and not MC's.
+        float r = 0.40f + 0.30f * (float) Math.cos(t * 2 * Math.PI);
+        float g = 0.05f;
+        float b = 0.50f + 0.30f * (float) Math.cos((t + 0.5f) * 2 * Math.PI);
+
+        var pass = me.cortex.voxy.client.core.gpu.RenderPassDesc.builder(fbw, fbh)
+                .clearColor(this.metalBridge.asGpuTexture(), r, g, b, 0.40f)
+                .build();
+        try (var enc = backend.beginRenderPass(pass)) {
+            // No draws yet — clear-only stub until MDIC.renderTerrain/Translucent
+            // migrate to the RenderEncoder API. Each future migration step
+            // adds encoder.setPipeline + encoder.draw* calls here.
+        }
+        backend.submit();
+    }
+
+    /** Accessor for the compositing mixin so it can grab the bridge's GL texture name. */
+    public me.cortex.voxy.client.core.interop.IOSurfaceBridge metalBridge() {
+        return this.metalBridge;
     }
 
     public void addDebug(List<String> debug) {
