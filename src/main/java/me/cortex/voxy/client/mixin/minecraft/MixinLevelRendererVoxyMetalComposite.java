@@ -3,7 +3,7 @@ package me.cortex.voxy.client.mixin.minecraft;
 import com.mojang.blaze3d.buffers.GpuBufferSlice;
 import com.mojang.blaze3d.resource.GraphicsResourceAllocator;
 import me.cortex.voxy.client.core.AbstractRenderPipeline;
-import me.cortex.voxy.client.core.IGetVoxyRenderSystem;
+import me.cortex.voxy.client.core.IVoxyRenderSystemHolder;
 import me.cortex.voxy.client.core.VoxyRenderSystem;
 import me.cortex.voxy.client.core.gpu.BackendType;
 import me.cortex.voxy.client.core.gpu.RenderBackendFactory;
@@ -67,7 +67,7 @@ import static org.lwjgl.opengl.GL32C.glFramebufferTexture;
  * full Voxy bridge underneath.
  */
 @Mixin(LevelRenderer.class)
-public abstract class MixinLevelRendererVoxyMetalComposite implements IGetVoxyRenderSystem {
+public abstract class MixinLevelRendererVoxyMetalComposite implements IVoxyRenderSystemHolder {
 
     @Unique private int voxy$compositeFbo;
     @Unique private int voxy$compositeGlTex;
@@ -87,7 +87,7 @@ public abstract class MixinLevelRendererVoxyMetalComposite implements IGetVoxyRe
             boolean renderSky,
             CallbackInfo ci) {
         if (RenderBackendFactory.get().getType() == BackendType.OPENGL) return;
-        VoxyRenderSystem vrs = this.getVoxyRenderSystem();
+        VoxyRenderSystem vrs = this.voxy$getRenderSystem();
         if (vrs == null) return;
         // The pipeline is not directly accessible; we read the bridge via the
         // pipeline's accessor. Since renderOpaque already called runPipeline
