@@ -61,6 +61,14 @@ public class GlTexture extends TrackedObject implements me.cortex.voxy.client.co
         return this;
     }
 
+    @Override
+    public void uploadSubImage2D(int level, int x, int y, int width, int height,
+                                 int format, int type, long dataAddress) {
+        this.assertAllocated();
+        GLCompat.textureSubImage2D(this.id, this.type, level, x, y, width, height,
+                format, type, dataAddress);
+    }
+
     public GlTexture createView() {
         this.assertAllocated();
         var view = new GlTexture(this.type, true);

@@ -511,6 +511,16 @@ tasks.register('testMetalRender', JavaExec) {
     errorOutput = System.err
 }
 
+tasks.register('testMetalTextureUpload', JavaExec) {
+    group = 'verification'
+    description = 'Smoke-test Shared Metal texture subregion uploads and readback.'
+    classpath = sourceSets.main.runtimeClasspath
+    mainClass = 'me.cortex.voxy.tools.MetalTextureUploadSmokeTest'
+    workingDir = rootProject.projectDir
+    standardOutput = System.out
+    errorOutput = System.err
+}
+
 // M9-prep verification: exercise VertexLayout + bindVertexBuffer + drawIndirect
 // in a single render. Catches JNI signature regressions in the encoder API
 // expansion before M9 migration starts hitting these paths.

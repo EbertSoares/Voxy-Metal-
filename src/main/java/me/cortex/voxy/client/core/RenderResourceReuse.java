@@ -6,6 +6,7 @@ import me.cortex.voxy.client.core.gpu.IGpuBuffer;
 import me.cortex.voxy.client.core.gpu.IGpuTexture;
 import me.cortex.voxy.client.core.gpu.RenderBackendFactory;
 import me.cortex.voxy.client.core.model.ModelFactory;
+import me.cortex.voxy.client.core.rendering.util.LightMapHelper;
 import me.cortex.voxy.common.Logger;
 import me.cortex.voxy.common.util.ThreadUtils;
 
@@ -23,6 +24,7 @@ public class RenderResourceReuse {
 
     //Clears and frees any cached resources (used when the entire instance is shutdown)
     public static void clearResources() {
+        LightMapHelper.freeMetalResources();
         MODEL_TEXTURE_CACHE.forEach(IGpuTexture::free);
         GEOMETRY_BUFFER_CACHE.forEach(IGpuBuffer::free);
         MODEL_TEXTURE_CACHE.clear();
@@ -38,7 +40,7 @@ public class RenderResourceReuse {
                 glTexture.zero();
             }
         } else {
-            atlas = RenderBackendFactory.get().createTexture().store(GL_RGBA8,
+            atlas = RenderBackendFactory.get().createTexture().storeUploadable(GL_RGBA8,
                         Integer.numberOfTrailingZeros(ModelFactory.MODEL_TEXTURE_SIZE),
                         ModelFactory.MODEL_TEXTURE_SIZE*3*256,
                         ModelFactory.MODEL_TEXTURE_SIZE*2*256)

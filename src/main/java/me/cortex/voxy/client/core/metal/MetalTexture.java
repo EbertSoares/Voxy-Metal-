@@ -21,6 +21,7 @@ public class MetalTexture extends TrackedObject implements IGpuTexture {
     private int height;
     private int levels;
     private boolean allocated;
+    private int storageMode = MetalNative.MTLStorageModePrivate;
 
     private static int COUNT;
     private static long ESTIMATED_TOTAL_SIZE;
@@ -73,6 +74,22 @@ public class MetalTexture extends TrackedObject implements IGpuTexture {
 
     @Override
     public IGpuTexture store(int format, int levels, int width, int height) {
+        return allocate(format, levels, width, height,
+                MetalNative.MTLTextureUsageShaderRead
+                        | MetalNative.MTLTextureUsageShaderWrite
+                        | MetalNative.MTLTextureUsageRenderTarget,
+                MetalNative.MTLStorageModePrivate);
+    }
+
+    @Override
+    public IGpuTexture storeUploadable(int format, int levels, int width, int height) {
+        return allocate(format, levels, width, height,
+                MetalNative.MTLTextureUsageShaderRead,
+                MetalNative.MTLStorageModeShared);
+    }
+
+    private IGpuTexture allocate(int format, int levels, int width, int height,
+                                 int usage, int storageMode) {
         if (this.allocated) {
             throw new IllegalStateException("Texture already allocated");
         }
@@ -80,6 +97,7 @@ public class MetalTexture extends TrackedObject implements IGpuTexture {
         this.width = width;
         this.height = height;
         this.levels = levels;
+        this.storageMode = storageMode;
         this.allocated = true;
 
         int metalPixelFormat = MetalFormatUtil.glFormatToMetal(format);
@@ -87,10 +105,7 @@ public class MetalTexture extends TrackedObject implements IGpuTexture {
 
         long descriptor = MetalNative.mtlNewTextureDescriptor(
                 metalTextureType, metalPixelFormat, width, height, levels,
-                MetalNative.MTLTextureUsageShaderRead
-                        | MetalNative.MTLTextureUsageShaderWrite
-                        | MetalNative.MTLTextureUsageRenderTarget,
-                MetalNative.MTLStorageModePrivate);
+                usage, storageMode);
 
         this.handle = MetalNative.mtlDeviceNewTexture(this.deviceHandle, descriptor);
         MetalNative.mtlRelease(descriptor);
@@ -109,6 +124,19 @@ public class MetalTexture extends TrackedObject implements IGpuTexture {
     }
 
     @Override
+    public void uploadSubImage2D(int level, int x, int y, int width, int height,
+                                 int format, int type, long dataAddress) {
+        assertAllocated();
+        if (this.storageMode == MetalNative.MTLStorageModePrivate) {
+            throw new IllegalStateException(
+                    "CPU upload requires storeUploadable() Metal storage");
+        }
+        int bytesPerPixel = (int) MetalFormatUtil.bytesPerPixel(this.format);
+        MetalNative.mtlTextureReplaceRegion(this.handle, level, x, y, width, height,
+                dataAddress, width * bytesPerPixel);
+    }
+
+    @Override
     public IGpuTexture createView() {
         assertAllocated();
         long viewHandle = MetalNative.mtlTextureNewView(this.handle,
@@ -122,6 +150,7 @@ public class MetalTexture extends TrackedObject implements IGpuTexture {
         view.width = this.width;
         view.height = this.height;
         view.levels = this.levels;
+        view.storageMode = this.storageMode;
         view.allocated = true;
         return view;
     }

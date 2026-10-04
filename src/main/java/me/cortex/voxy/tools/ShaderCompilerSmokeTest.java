@@ -69,12 +69,11 @@ public final class ShaderCompilerSmokeTest {
                         "lod/gl46/quads3.vert (MDIC terrain — non-Iris baseline)"),
                 new ShaderCase("lod/gl46/quads.frag", RuntimeShaderCompiler.Stage.FRAGMENT, empty,
                         "lod/gl46/quads.frag (MDIC terrain — non-Iris baseline; PATCHED_SHADER undef)"),
-                // M12 chunk 6 follow-up: non-GL backends define VOXY_NO_ATLAS so
-                // quads.frag emits a debug per-instance colour instead of
-                // sampling the (still-GL-only) ModelTextureBakery atlas.
+                // Metal samples the real model atlas/lightmap; only the GL-owned
+                // depth-bounds texture is omitted from its terrain fragment path.
                 new ShaderCase("lod/gl46/quads.frag", RuntimeShaderCompiler.Stage.FRAGMENT,
-                        Map.of("VOXY_NO_ATLAS", ""),
-                        "lod/gl46/quads.frag (Metal — VOXY_NO_ATLAS debug colour path)"),
+                        Map.of("VOXY_NO_DEPTH_BOUND", ""),
+                        "lod/gl46/quads.frag (Metal — real atlas, no depth bound)"),
                 // M9 — MDIC's compute pipelines (cmdgen already covered above).
                 new ShaderCase("util/prefixsum/simple.comp", RuntimeShaderCompiler.Stage.COMPUTE,
                         Map.of("IO_BUFFER", "0"),

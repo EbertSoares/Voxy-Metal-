@@ -2,8 +2,10 @@ package me.cortex.voxy.client.core.model;
 
 import me.cortex.voxy.client.core.RenderResourceReuse;
 import me.cortex.voxy.client.core.gpu.IGpuBuffer;
+import me.cortex.voxy.client.core.gpu.IGpuSampler;
 import me.cortex.voxy.client.core.gpu.IGpuTexture;
 import me.cortex.voxy.client.core.gpu.RenderBackendFactory;
+import me.cortex.voxy.client.core.gpu.SamplerDesc;
 import me.cortex.voxy.common.util.GlobalCleaner;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.texture.TextureAtlas;
@@ -30,6 +32,7 @@ public class ModelStore {
     final IGpuBuffer modelColourBuffer;
     final IGpuTexture textures;
     public final int blockSampler = glGenSamplers();
+    private final IGpuSampler atlasSampler;
 
     public ModelStore() {
         this.modelBuffer = RenderBackendFactory.get().createBuffer(MODEL_SIZE * (1<<16)).name("ModelData");
@@ -46,6 +49,14 @@ public class ModelStore {
         glSamplerParameteri(this.blockSampler, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
         glSamplerParameteri(this.blockSampler, GL_TEXTURE_MIN_LOD, 0);
         glSamplerParameteri(this.blockSampler, GL_TEXTURE_MAX_LOD, mipLvl);//Integer.numberOfTrailingZeros(ModelFactory.MODEL_TEXTURE_SIZE)
+
+        this.atlasSampler = RenderBackendFactory.get().createSampler(SamplerDesc.builder()
+                .filter(SamplerDesc.Filter.NEAREST, SamplerDesc.Filter.NEAREST)
+                .mipFilter(SamplerDesc.MipFilter.LINEAR)
+                .wrap(SamplerDesc.Wrap.CLAMP_TO_EDGE, SamplerDesc.Wrap.CLAMP_TO_EDGE)
+                .lod(0, mipLvl)
+                .label("Voxy.ModelAtlasSampler")
+                .build());
     }
 
 
@@ -53,6 +64,7 @@ public class ModelStore {
         this.modelBuffer.free();
         this.modelColourBuffer.free();
         this.ref.clean();
+        this.atlasSampler.close();
         glDeleteSamplers(this.blockSampler);
     }
 
@@ -64,17 +76,12 @@ public class ModelStore {
         glBindSampler(textureBindingIndex, this.blockSampler);
     }
 
-    /**
-     * Encoder-aware overload — binds only the model + colour SSBOs. Used by
-     * M12's Metal render path; the model-texture atlas + sampler are skipped
-     * because (a) the sampler is raw GL ({@code glGenSamplers}) and (b)
-     * ModelTextureBakery (which populates the atlas) is still GL-only, so on
-     * Metal the atlas is blank anyway. LOD chunks render with uniform white
-     * sampling at the moment, but the geometry is visible.
-     */
     public void bindBuffers(me.cortex.voxy.client.core.gpu.RenderEncoder encoder,
-                            int modelBindingIndex, int colourBindingIndex) {
+                            int modelBindingIndex, int colourBindingIndex,
+                            int atlasBindingIndex) {
         encoder.setBuffer(modelBindingIndex, this.modelBuffer, 0);
         encoder.setBuffer(colourBindingIndex, this.modelColourBuffer, 0);
+        encoder.setTexture(atlasBindingIndex, this.textures);
+        encoder.setSampler(atlasBindingIndex, this.atlasSampler);
     }
 }

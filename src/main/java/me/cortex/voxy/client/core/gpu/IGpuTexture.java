@@ -12,6 +12,17 @@ public interface IGpuTexture extends IGpuResource {
     int getType();
 
     IGpuTexture store(int format, int levels, int width, int height);
+
+    default IGpuTexture storeUploadable(int format, int levels, int width, int height) {
+        return this.store(format, levels, width, height);
+    }
+
+    default void uploadSubImage2D(int level, int x, int y, int width, int height,
+                                  int format, int type, long dataAddress) {
+        throw new UnsupportedOperationException(
+                "CPU texture uploads are not supported by " + this.getClass().getName());
+    }
+
     IGpuTexture createView();
     IGpuTexture name(String name);
     void assertAllocated();

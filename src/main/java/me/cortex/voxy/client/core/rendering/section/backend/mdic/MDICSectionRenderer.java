@@ -242,18 +242,12 @@ public class MDICSectionRenderer extends AbstractSectionRenderer<MDICViewport, B
             java.util.Map<String, String> opaqueDefines = new java.util.LinkedHashMap<>(commonDefines);
             java.util.Map<String, String> translucentDefines = new java.util.LinkedHashMap<>(commonDefines);
             translucentDefines.put("TRANSLUCENT", "");
-            // M12 chunk 6 step 3 follow-up: on non-GL backends the model
-            // texture atlas (ModelTextureBakery) and the depth-bounding
-            // texture aren't bound yet (their callers stay raw GL — see the
-            // M9 file migration order). Inject `VOXY_NO_ATLAS` so quads.frag
-            // skips the atlas-driven sampling + alpha discard + depth-bounds
-            // check and instead emits a deterministic per-instance debug
-            // color. Lets us see Voxy's LOD chunks on Metal as
-            // distinct-coloured blocks while the real texture path is still
-            // pending.
+            // The model atlas and Minecraft lightmap have native Metal bindings.
+            // Only the Minecraft depth-bounds texture still belongs to the GL
+            // compositor, so omit that independent test on Metal for now.
             if (this.backend.getType() != BackendType.OPENGL) {
-                opaqueDefines.put("VOXY_NO_ATLAS", "");
-                translucentDefines.put("VOXY_NO_ATLAS", "");
+                opaqueDefines.put("VOXY_NO_DEPTH_BOUND", "");
+                translucentDefines.put("VOXY_NO_DEPTH_BOUND", "");
             }
 
             // NOTE: MDIC terrain pipelines do NOT opt into supportIndirectCommandBuffers.
@@ -513,10 +507,11 @@ public class MDICSectionRenderer extends AbstractSectionRenderer<MDICViewport, B
         encoder.setBuffer(0, this.uniform, 0);
         encoder.setBuffer(1, this.geometryManager.getGeometryBuffer(), 0);
         encoder.setBuffer(2, this.geometryManager.getMetadataBuffer(), 0);
-        this.modelStore.bindBuffers(encoder, 3, 4);
+        this.modelStore.bindBuffers(encoder, 3, 4, 0);
+        LightMapHelper.bindMetal(encoder, 1, viewport.frameId);
         encoder.setBuffer(5, viewport.positionScratchBuffer, 0);
-        // Texture / sampler bindings 0 (modelAtlas), 1 (lightmap), 2
-        // (depthBoundingBuffer) intentionally skipped — see method javadoc.
+        // Binding 2 (depthBoundingBuffer) stays disabled by VOXY_NO_DEPTH_BOUND
+        // until the Minecraft depth texture is mirrored/imported into Metal.
 
         encoder.bindIndexBuffer(me.cortex.voxy.client.core.rendering.util.SharedIndexBuffer.INSTANCE.getBuffer(),
                 me.cortex.voxy.client.core.gpu.RenderEncoder.INDEX_TYPE_UINT16, 0);
