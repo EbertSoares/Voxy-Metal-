@@ -2,19 +2,18 @@ package me.cortex.voxy.client.core.rendering.bounding;
 
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
-import me.cortex.voxy.client.core.gl.GlBuffer;
+import me.cortex.voxy.client.core.gpu.IGpuBuffer;
+import me.cortex.voxy.client.core.gpu.RenderBackendFactory;
 import me.cortex.voxy.client.core.rendering.Viewport;
 import me.cortex.voxy.client.core.rendering.util.UploadStream;
 import me.cortex.voxy.common.Logger;
 import org.lwjgl.system.MemoryUtil;
 
-import static org.lwjgl.opengl.ARBDirectStateAccess.glCopyNamedBufferSubData;
-
 //This is a render subsystem, its very simple in what it does
 // it renders an AABB around loaded chunks, thats it
 public class ChunkBoundStore implements IBoundStore {
     private static final int INIT_MAX_CHUNK_COUNT = 1<<12;
-    private GlBuffer chunkPosBuffer = new GlBuffer(INIT_MAX_CHUNK_COUNT*8);//Stored as ivec2
+    private IGpuBuffer chunkPosBuffer = RenderBackendFactory.get().createBuffer(INIT_MAX_CHUNK_COUNT*8L);//Stored as ivec2
     private final Long2IntOpenHashMap chunk2idx = new Long2IntOpenHashMap(INIT_MAX_CHUNK_COUNT);
     private long[] idx2chunk = new long[INIT_MAX_CHUNK_COUNT];
 
@@ -103,10 +102,12 @@ public class ChunkBoundStore implements IBoundStore {
         int size = (int) (this.idx2chunk.length*1.5);
         Logger.info("Resizing chunk position buffer to: " + size);
         //Need to resize
-        var old = this.chunkPosBuffer;
-        this.chunkPosBuffer = new GlBuffer(size * 8L);
-        glCopyNamedBufferSubData(old.id, this.chunkPosBuffer.id, 0, 0, old.size());
-        old.free();
+        this.chunkPosBuffer.free();
+        this.chunkPosBuffer = RenderBackendFactory.get().createBuffer(size * 8L);
+        for (int i = 0; i < this.chunk2idx.size(); i++) {
+            this.put(i, this.idx2chunk[i]);
+        }
+        UploadStream.INSTANCE.commit();
         var old2 = this.idx2chunk;
         this.idx2chunk = new long[size];
         System.arraycopy(old2, 0, this.idx2chunk, 0, old2.length);
@@ -132,7 +133,7 @@ public class ChunkBoundStore implements IBoundStore {
     }
 
     @Override
-    public GlBuffer getBuffer() {
+    public IGpuBuffer getBuffer() {
         return this.chunkPosBuffer;
     }
 

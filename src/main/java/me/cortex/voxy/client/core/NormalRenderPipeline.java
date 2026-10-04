@@ -23,7 +23,7 @@ import static org.lwjgl.opengl.GL45C.glTextureParameterf;
 public class NormalRenderPipeline extends AbstractRenderPipeline {
     private IGpuTexture colourTex;
     private IGpuTexture colourSSAOTex;
-    private final IGpuFramebuffer fbSSAO = RenderBackendFactory.get().createFramebuffer();
+    private final IGpuFramebuffer fbSSAO;
 
     private final boolean useEnvFog;
     private final FullscreenBlit finalBlit;
@@ -33,11 +33,20 @@ public class NormalRenderPipeline extends AbstractRenderPipeline {
     protected NormalRenderPipeline(RenderProperties properties, AsyncNodeManager nodeManager, NodeCleaner nodeCleaner, HierarchicalOcclusionTraverser traversal, BooleanSupplier frexSupplier) {
         super(properties, nodeManager, nodeCleaner, traversal, frexSupplier, false);
         this.useEnvFog = VoxyConfig.CONFIG.useEnvironmentalFog;
-        this.finalBlit = new FullscreenBlit(properties, "voxy:post/blit_texture_depth_cutout.frag",
-                a->a.defineIf("USE_ENV_FOG", this.useEnvFog).define("EMIT_COLOUR"));
-
-
-        this.ssao = SSAO.createSSAO(properties, VoxyConfig.CONFIG.getSSAOMode());
+        boolean openGlBackend = RenderBackendFactory.get().getType()
+                == me.cortex.voxy.client.core.gpu.BackendType.OPENGL;
+        if (openGlBackend) {
+            this.fbSSAO = RenderBackendFactory.get().createFramebuffer();
+            this.finalBlit = new FullscreenBlit(properties, "voxy:post/blit_texture_depth_cutout.frag",
+                    a->a.defineIf("USE_ENV_FOG", this.useEnvFog).define("EMIT_COLOUR"));
+            this.ssao = SSAO.createSSAO(properties, VoxyConfig.CONFIG.getSSAOMode());
+        } else {
+            // All three resources are part of the legacy GL post-process.
+            // Metal renders through AbstractRenderPipeline.runPipelineMetal.
+            this.fbSSAO = null;
+            this.finalBlit = null;
+            this.ssao = null;
+        }
     }
 
     @Override
@@ -123,9 +132,9 @@ public class NormalRenderPipeline extends AbstractRenderPipeline {
 
     @Override
     public void free() {
-        this.finalBlit.delete();
-        this.ssao.free();
-        this.fbSSAO.free();
+        if (this.finalBlit != null) this.finalBlit.delete();
+        if (this.ssao != null) this.ssao.free();
+        if (this.fbSSAO != null) this.fbSSAO.free();
         if (this.colourTex != null) {
             this.colourTex.free();
             this.colourSSAOTex.free();
@@ -136,6 +145,6 @@ public class NormalRenderPipeline extends AbstractRenderPipeline {
     @Override
     public void addDebug(List<String> debug) {
         super.addDebug(debug);
-        this.ssao.addDebugInfo(debug);
+        if (this.ssao != null) this.ssao.addDebugInfo(debug);
     }
 }

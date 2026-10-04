@@ -34,10 +34,12 @@ import org.lwjgl.system.MemoryUtil;
 import java.util.ArrayList;
 import java.util.List;
 
-import static org.lwjgl.opengl.ARBDirectStateAccess.glGetTextureImage;
 import static org.lwjgl.opengl.GL11.*;
 import static org.lwjgl.opengl.GL11C.GL_RGBA;
 import static org.lwjgl.opengl.GL12.GL_PACK_IMAGE_HEIGHT;
+import static org.lwjgl.opengl.GL13.GL_ACTIVE_TEXTURE;
+import static org.lwjgl.opengl.GL13.GL_TEXTURE0;
+import static org.lwjgl.opengl.GL13.glActiveTexture;
 import static org.lwjgl.opengl.GL15C.glBindBuffer;
 import static org.lwjgl.opengl.GL21.GL_PIXEL_PACK_BUFFER;
 import static org.lwjgl.opengl.GL30C.GL_FRAMEBUFFER;
@@ -74,12 +76,33 @@ public class SoftwareModelTextureBakery {
         glFinish();
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
         glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
-        glPixelStorei(GL_PACK_ROW_LENGTH, width);
-        glPixelStorei(GL_PACK_IMAGE_HEIGHT, 0);
-        glPixelStorei(GL_PACK_SKIP_ROWS, 0);
-        glPixelStorei(GL_PACK_SKIP_PIXELS, 0);
-        glPixelStorei(GL_PACK_ALIGNMENT, 4);
-        glGetTextureImage(((GlTexture) tex).glId(), 0, GL_RGBA, GL_UNSIGNED_BYTE, texture);
+        int previousActiveTexture = glGetInteger(GL_ACTIVE_TEXTURE);
+        glActiveTexture(GL_TEXTURE0);
+        int previousTexture = glGetInteger(GL_TEXTURE_BINDING_2D);
+        int previousRowLength = glGetInteger(GL_PACK_ROW_LENGTH);
+        int previousImageHeight = glGetInteger(GL_PACK_IMAGE_HEIGHT);
+        int previousSkipRows = glGetInteger(GL_PACK_SKIP_ROWS);
+        int previousSkipPixels = glGetInteger(GL_PACK_SKIP_PIXELS);
+        int previousAlignment = glGetInteger(GL_PACK_ALIGNMENT);
+        try {
+            glBindTexture(GL_TEXTURE_2D, ((GlTexture) tex).glId());
+            glPixelStorei(GL_PACK_ROW_LENGTH, width);
+            glPixelStorei(GL_PACK_IMAGE_HEIGHT, 0);
+            glPixelStorei(GL_PACK_SKIP_ROWS, 0);
+            glPixelStorei(GL_PACK_SKIP_PIXELS, 0);
+            glPixelStorei(GL_PACK_ALIGNMENT, 4);
+            // Apple's driver exposes OpenGL 4.1: use the legacy bind/read path
+            // instead of DSA's glGetTextureImage (OpenGL 4.5).
+            glGetTexImage(GL_TEXTURE_2D, targetMipLevel, GL_RGBA, GL_UNSIGNED_BYTE, texture);
+        } finally {
+            glPixelStorei(GL_PACK_ROW_LENGTH, previousRowLength);
+            glPixelStorei(GL_PACK_IMAGE_HEIGHT, previousImageHeight);
+            glPixelStorei(GL_PACK_SKIP_ROWS, previousSkipRows);
+            glPixelStorei(GL_PACK_SKIP_PIXELS, previousSkipPixels);
+            glPixelStorei(GL_PACK_ALIGNMENT, previousAlignment);
+            glBindTexture(GL_TEXTURE_2D, previousTexture);
+            glActiveTexture(previousActiveTexture);
+        }
         this.rasterizer.setSamplerTexture(texture, width, height);
     }
 

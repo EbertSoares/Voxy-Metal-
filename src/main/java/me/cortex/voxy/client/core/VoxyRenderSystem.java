@@ -6,6 +6,8 @@ import me.cortex.voxy.client.TimingStatistics;
 import me.cortex.voxy.client.VoxyClient;
 import me.cortex.voxy.client.config.VoxyConfig;
 import me.cortex.voxy.client.core.model.ModelBakerySubsystem;
+import me.cortex.voxy.client.core.gpu.BackendType;
+import me.cortex.voxy.client.core.gpu.RenderBackendFactory;
 import me.cortex.voxy.client.core.rendering.RenderDistanceTracker;
 import me.cortex.voxy.client.core.rendering.Viewport;
 import me.cortex.voxy.client.core.rendering.ViewportSelector;
@@ -65,7 +67,7 @@ public class VoxyRenderSystem {
 
 
     private final RenderDistanceTracker renderDistanceTracker;
-    private final BoundRenderer boundOutlineRenderer;
+    private final @Nullable BoundRenderer boundOutlineRenderer;
     public final StreamedBoundStore visbleSectionStream = new StreamedBoundStore();
     private @Nullable ColumnStreamedBoundStore columnStreamedBoundStore;//Only used when FREX is enabled
 
@@ -99,15 +101,20 @@ public class VoxyRenderSystem {
         }
 
         //Fking HATE EVERYTHING AAAAAAAAAAAAAAAA
+        boolean openGlBackend = RenderBackendFactory.get().getType() == BackendType.OPENGL;
         int[] oldBufferBindings = new int[10];
-        for (int i = 0; i < oldBufferBindings.length; i++) {
-            oldBufferBindings[i] = glGetIntegeri(GL_SHADER_STORAGE_BUFFER_BINDING, i);
+        if (openGlBackend) {
+            for (int i = 0; i < oldBufferBindings.length; i++) {
+                oldBufferBindings[i] = glGetIntegeri(GL_SHADER_STORAGE_BUFFER_BINDING, i);
+            }
         }
 
         try {
             //wait for opengl to be finished, this should hopefully ensure all memory allocations are free
-            glFinish();
-            glFinish();
+            if (openGlBackend) {
+                glFinish();
+                glFinish();
+            }
 
             this.worldIn = world;
 
@@ -169,7 +176,7 @@ public class VoxyRenderSystem {
                 this.setRenderDistance(VoxyConfig.CONFIG.sectionRenderDistance);
             }
 
-            this.boundOutlineRenderer = new BoundRenderer(this.pipeline);
+            this.boundOutlineRenderer = openGlBackend ? new BoundRenderer(this.pipeline) : null;
 
             Logger.info("Voxy render system created with " + this.geometryData.getMaxCapacity() + " geometry capacity, using pipeline '" + this.pipeline.getClass().getSimpleName() + "' with renderer '" + sectionRenderer.getClass().getSimpleName() + "'");
         } catch (RuntimeException e) {
@@ -177,14 +184,16 @@ public class VoxyRenderSystem {
             throw e;
         }
 
-        for (int i = 0; i < oldBufferBindings.length; i++) {
-            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, i, oldBufferBindings[i]);
-        }
+        if (openGlBackend) {
+            for (int i = 0; i < oldBufferBindings.length; i++) {
+                glBindBufferBase(GL_SHADER_STORAGE_BUFFER, i, oldBufferBindings[i]);
+            }
 
-        for (int i = 0; i < 12; i++) {
-            GlStateManager._activeTexture(GlConst.GL_TEXTURE0+i);
-            GlStateManager._bindTexture(0);
-            glBindSampler(i, 0);
+            for (int i = 0; i < 12; i++) {
+                GlStateManager._activeTexture(GlConst.GL_TEXTURE0+i);
+                GlStateManager._bindTexture(0);
+                glBindSampler(i, 0);
+            }
         }
     }
 
@@ -513,7 +522,11 @@ public class VoxyRenderSystem {
         UploadStream.INSTANCE.tick();
         //Done here as is allows less gl state resetup
         this.modelService.tick(100_000_000);
-        GL11.glFinish();
+        if (RenderBackendFactory.get().getType() == BackendType.OPENGL) {
+            GL11.glFinish();
+        } else {
+            RenderBackendFactory.get().submit();
+        }
         return this.nodeManager.hasWork() || this.renderGen.getTaskCount()!=0 || !this.modelService.areQueuesEmpty();
     }
 
@@ -568,7 +581,9 @@ public class VoxyRenderSystem {
                 this.geoRef.clean();
             }
 
-            this.boundOutlineRenderer.free();
+            if (this.boundOutlineRenderer != null) {
+                this.boundOutlineRenderer.free();
+            }
             this.visbleSectionStream.free();
             if (this.columnStreamedBoundStore != null) {
                 this.columnStreamedBoundStore.free();
