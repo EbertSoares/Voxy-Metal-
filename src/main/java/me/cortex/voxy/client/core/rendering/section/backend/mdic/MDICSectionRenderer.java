@@ -381,6 +381,16 @@ public class MDICSectionRenderer extends AbstractSectionRenderer<MDICViewport, B
         this.renderTerrain(viewport, TEMPORAL_OFFSET*5*4, 4*5, Math.min(this.geometryManager.getSectionCount(), TEMPORAL_DRAW_COUNT));
     }
 
+    private int readDrawCount(int bufferId, long offsetBytes) {
+        var tmp = MemoryUtil.memAllocInt(1);
+        glBindBuffer(GL_COPY_READ_BUFFER, bufferId);
+        glGetBufferSubData(GL_COPY_READ_BUFFER, offsetBytes, tmp);
+        glBindBuffer(GL_COPY_READ_BUFFER, 0);
+        int count = tmp.get(0);
+        MemoryUtil.memFree(tmp);
+        return Math.max(count, 0);
+    }
+
     @Override
     public void addDebug(List<String> lines) {
         super.addDebug(lines);
