@@ -39,4 +39,11 @@ public class GlPersistentMappedBuffer extends TrackedObject implements me.cortex
     public GlPersistentMappedBuffer name(String name) {
         return GlDebug.name(name, this);
     }
+
+    @Override
+    public void flushRange(long offset, long length) {
+        if (length > 0) {
+            glFlushMappedNamedBufferRange(this.id, offset, length);
+        }
+    }
 }
