@@ -20,7 +20,6 @@
     "minecraft.MixinDebugScreenEntryList",
     "minecraft.MixinFogRenderer",
     "minecraft.MixinLevelRenderer",
-    "minecraft.MixinLevelRendererBridgeDemo",
     "minecraft.MixinRenderSystem",
     "minecraft.session.MixinClientPacketListener",
     "minecraft.session.MixinMinecraft",
