@@ -1,7 +1,7 @@
 package me.cortex.voxy.client.core;
 
 import me.cortex.voxy.client.core.gl.Capabilities;
-import me.cortex.voxy.client.core.gl.GlTexture;
+import me.cortex.voxy.client.core.gpu.IGpuTexture;
 import me.cortex.voxy.client.core.gl.shader.Shader;
 import me.cortex.voxy.client.core.gl.shader.ShaderType;
 import me.cortex.voxy.client.core.rendering.Viewport;
@@ -120,7 +120,7 @@ public class SSAO {
 
     }
 
-    public void computeSSAO(Viewport<?> viewport, GlTexture colourOut, GlTexture colourIn, GlTexture baseDepthTex, int sourceDepthTexture) {
+    public void computeSSAO(Viewport<?> viewport, IGpuTexture colourOut, IGpuTexture colourIn, IGpuTexture baseDepthTex, int sourceDepthTexture) {
         this.ssaoCompute.bind();
         //The matrices
         try (var stack = MemoryStack.stackPush()) {
@@ -143,10 +143,10 @@ public class SSAO {
             }
         }
 
-        glBindImageTexture(0, colourOut.id, 0, false,0, GL_READ_WRITE, GL_RGBA8);
-        glBindTextureUnit(1, colourIn.id);
+        glBindImageTexture(0, colourOut.id(), 0, false,0, GL_READ_WRITE, GL_RGBA8);
+        glBindTextureUnit(1, colourIn.id());
         glBindSampler(1,0);
-        glBindTextureUnit(2, baseDepthTex.id);
+        glBindTextureUnit(2, baseDepthTex.id());
         glBindSampler(2, this.depthSampler);
 
         if (this.isBetterSSAO) {

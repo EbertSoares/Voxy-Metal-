@@ -60,7 +60,7 @@ public class ModelStore {
     public void bind(int modelBindingIndex, int colourBindingIndex, int textureBindingIndex) {
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, modelBindingIndex, this.modelBuffer.id());
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, colourBindingIndex, this.modelColourBuffer.id());
-        bindTextureUnit(textureBindingIndex, this.textures.id());
+        glBindTextureUnit(textureBindingIndex, this.textures.id());
         glBindSampler(textureBindingIndex, this.blockSampler);
     }
 }

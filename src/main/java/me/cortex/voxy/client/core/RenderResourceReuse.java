@@ -1,12 +1,12 @@
 package me.cortex.voxy.client.core;
 
 import me.cortex.voxy.client.core.gl.Capabilities;
-import me.cortex.voxy.client.core.gl.GlBuffer;
-import me.cortex.voxy.client.core.gl.GlTexture;
+import me.cortex.voxy.client.core.gpu.IGpuBuffer;
+import me.cortex.voxy.client.core.gpu.IGpuTexture;
+import me.cortex.voxy.client.core.gpu.RenderBackendFactory;
 import me.cortex.voxy.client.core.model.ModelFactory;
 import me.cortex.voxy.common.Logger;
 import me.cortex.voxy.common.util.ThreadUtils;
-import me.cortex.voxy.common.util.TrackedObject;
 
 import java.util.ArrayList;
 
@@ -17,24 +17,24 @@ import static org.lwjgl.opengl.GL11C.*;
 //System to allow reuse/recycling of render buffer/texture allocations
 // specfically the geometry buffer and texture atlas allocation
 public class RenderResourceReuse {
-    private static final ArrayList<GlTexture> MODEL_TEXTURE_CACHE = new ArrayList<>();
-    private static final ArrayList<GlBuffer> GEOMETRY_BUFFER_CACHE = new ArrayList<>();
+    private static final ArrayList<IGpuTexture> MODEL_TEXTURE_CACHE = new ArrayList<>();
+    private static final ArrayList<IGpuBuffer> GEOMETRY_BUFFER_CACHE = new ArrayList<>();
 
     //Clears and frees any cached resources (used when the entire instance is shutdown)
     public static void clearResources() {
-        MODEL_TEXTURE_CACHE.forEach(TrackedObject::free);
-        GEOMETRY_BUFFER_CACHE.forEach(TrackedObject::free);
+        MODEL_TEXTURE_CACHE.forEach(IGpuTexture::free);
+        GEOMETRY_BUFFER_CACHE.forEach(IGpuBuffer::free);
         MODEL_TEXTURE_CACHE.clear();
         GEOMETRY_BUFFER_CACHE.clear();
     }
 
 
-    public static GlTexture getOrCreateModelStoreTextureAtlas() {
-        GlTexture atlas = null;
+    public static IGpuTexture getOrCreateModelStoreTextureAtlas() {
+        IGpuTexture atlas = null;
         if (!MODEL_TEXTURE_CACHE.isEmpty()) {
             atlas = MODEL_TEXTURE_CACHE.removeFirst().zero();
         } else {
-            atlas = new GlTexture().store(GL_RGBA8,
+            atlas = RenderBackendFactory.get().createTexture().store(GL_RGBA8,
                         Integer.numberOfTrailingZeros(ModelFactory.MODEL_TEXTURE_SIZE),
                         ModelFactory.MODEL_TEXTURE_SIZE*3*256,
                         ModelFactory.MODEL_TEXTURE_SIZE*2*256)
@@ -42,12 +42,12 @@ public class RenderResourceReuse {
         }
         return atlas;
     }
-    public static void giveBackModelStoreTextureAtlas(GlTexture texture) {
+    public static void giveBackModelStoreTextureAtlas(IGpuTexture texture) {
         MODEL_TEXTURE_CACHE.add(texture);
     }
 
-    static GlBuffer getOrCreateGeometryBuffer() {
-        GlBuffer buffer = null;
+    static IGpuBuffer getOrCreateGeometryBuffer() {
+        IGpuBuffer buffer = null;
         if (!GEOMETRY_BUFFER_CACHE.isEmpty()) {
             buffer = GEOMETRY_BUFFER_CACHE.removeFirst();
             //Reuse buffer, todo: probably check the geometry size and try upsize if possible
@@ -60,7 +60,7 @@ public class RenderResourceReuse {
 
             glGetError();//Clear any errors
             if (!(Capabilities.INSTANCE.isNvidia&& ThreadUtils.isWindows&&Capabilities.INSTANCE.sparseBuffer)) {//This hack makes it so it doesnt crash on renderdoc
-                buffer = new GlBuffer(capacity, false);//Only do this if we are not on nvidia
+                buffer = RenderBackendFactory.get().createBuffer(capacity, 0, false);//Only do this if we are not on nvidia
                 //TODO: FIXME: TEST, see if the issue is that we are trying to zero the entire buffer, try only zeroing increments
                 // or dont zero it at all
             } else {
@@ -73,7 +73,7 @@ public class RenderResourceReuse {
                         Logger.error("Failed to allocate geometry buffer, attempting workaround with sparse buffers");
                         buffer.free();
                     }
-                    buffer = new GlBuffer(capacity, GL_SPARSE_STORAGE_BIT_ARB);
+                    buffer = RenderBackendFactory.get().createBuffer(capacity, GL_SPARSE_STORAGE_BIT_ARB);
                     //buffer.zero();
                     error = glGetError();
                     if (error != GL_NO_ERROR) {
@@ -93,7 +93,7 @@ public class RenderResourceReuse {
         return buffer;
     }
 
-    public static void giveBackGeometryBuffer(GlBuffer geometryBuffer) {
+    public static void giveBackGeometryBuffer(IGpuBuffer geometryBuffer) {
         GEOMETRY_BUFFER_CACHE.add(geometryBuffer);
     }
 

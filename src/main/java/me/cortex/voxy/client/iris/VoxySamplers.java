@@ -32,7 +32,7 @@ public class VoxySamplers {
                 if (dt == null) {
                     return 0;
                 }
-                return dt.id;
+                return dt.id();
             }, ()->GlSampler.MIPPED_NEAREST_NEAREST, opaqueNames);
 
             samplers.addDynamicSampler(TextureType.TEXTURE_2D, () -> {
@@ -48,7 +48,7 @@ public class VoxySamplers {
                 if (dt == null) {
                     return 0;
                 }
-                return dt.id;
+                return dt.id();
             }, ()->GlSampler.MIPPED_NEAREST_NEAREST, translucentNames);
         }
     }
