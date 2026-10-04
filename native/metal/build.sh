@@ -2,7 +2,8 @@
 # Convenience script for building libvoxy_metal.dylib on macOS (Apple Silicon).
 # Usage: ./build.sh [Debug|Release]
 #
-# Requires: Xcode command-line tools (clang++, metal), CMake >= 3.20, JDK 21.
+# Requires: Xcode command-line tools. CMake >= 3.20 is optional; when it is
+# unavailable the script builds the same source set directly with clang++.
 # Output:  src/main/resources/natives/macos-arm64/libvoxy_metal.dylib
 
 set -euo pipefail
@@ -23,11 +24,34 @@ BUILD_DIR="${HERE}/build"
 export JAVA_HOME
 echo "Using JAVA_HOME=${JAVA_HOME}"
 
-cmake -S "${HERE}" -B "${BUILD_DIR}" \
-  -DCMAKE_BUILD_TYPE="${BUILD_TYPE}" \
-  -DCMAKE_OSX_ARCHITECTURES=arm64
+if command -v cmake >/dev/null 2>&1; then
+  cmake -S "${HERE}" -B "${BUILD_DIR}" \
+    -DCMAKE_BUILD_TYPE="${BUILD_TYPE}" \
+    -DCMAKE_OSX_ARCHITECTURES=arm64
 
-cmake --build "${BUILD_DIR}" --config "${BUILD_TYPE}" --parallel
+  cmake --build "${BUILD_DIR}" --config "${BUILD_TYPE}" --parallel
+else
+  OUTPUT_DIR="${HERE}/../../src/main/resources/natives/macos-arm64"
+  OUTPUT="${OUTPUT_DIR}/libvoxy_metal.dylib"
+  mkdir -p "${OUTPUT_DIR}" "${BUILD_DIR}"
+
+  SOURCES=("${HERE}"/src/*.mm)
+  OPT_FLAGS=(-O3 -DNDEBUG)
+  if [[ "${BUILD_TYPE}" == "Debug" ]]; then
+    OPT_FLAGS=(-O0 -g)
+  fi
+
+  echo "CMake not found; building directly with Xcode clang++."
+  xcrun clang++ \
+    -dynamiclib -std=c++17 -arch arm64 -mmacosx-version-min=12.0 \
+    -fobjc-arc -Wall -Wextra -Wno-unused-parameter \
+    "${OPT_FLAGS[@]}" \
+    -I"${JAVA_HOME}/include" -I"${JAVA_HOME}/include/darwin" -I"${HERE}/src" \
+    "${SOURCES[@]}" \
+    -framework Metal -framework Foundation -framework QuartzCore \
+    -framework IOSurface -framework CoreGraphics -framework OpenGL \
+    -o "${OUTPUT}"
+fi
 
 echo
 echo "Built libvoxy_metal.dylib for ${BUILD_TYPE}."
