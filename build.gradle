@@ -313,6 +313,7 @@ tasks.register('makeExcludedRocksDB', Zip) {
     archiveExtension.set("jar")
     entryCompression = ZipEntryCompression.STORED
     destinationDirectory.set temporaryDir
+    inputs.property("rocksDbNativeFilterVersion", 2)
 
     dependsOn configurations.includeInternal
 
@@ -326,7 +327,9 @@ tasks.register('makeExcludedRocksDB', Zip) {
     exclude {
         def file = it.name
         if (file.endsWith(".jnilib")) {
-            return true
+            // The Apple Silicon port needs RocksDB's macOS ARM64 native.
+            // Keep only that macOS binary in the reduced dependency JAR.
+            return !file.contains("osx-arm64")
         }
         if (!file.endsWith(".so")) {
             return false
@@ -524,8 +527,19 @@ tasks.register('verifyMixinClasses') {
     }
 }
 
+tasks.register('testRocksDbNative', JavaExec) {
+    group = 'verification'
+    description = 'Open a real RocksDB database using the reduced native JAR shipped inside Voxy.'
+    dependsOn tasks.named('classes'), tasks.named('makeExcludedRocksDB')
+    classpath = files(sourceSets.main.output.classesDirs, tasks.named('makeExcludedRocksDB').flatMap { it.archiveFile })
+    mainClass = 'me.cortex.voxy.tools.RocksDbNativeSmokeTest'
+    standardOutput = System.out
+    errorOutput = System.err
+}
+
 tasks.named('check') {
     dependsOn tasks.named('verifyMixinClasses')
+    dependsOn tasks.named('testRocksDbNative')
 }
 
 // M3 verification: open a Metal render pass with clear-color load action and
