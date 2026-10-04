@@ -242,8 +242,8 @@ public class GlRenderBackend implements RenderBackend {
         if (hasDSA) {
             org.lwjgl.opengl.GL45C.glCopyNamedBufferSubData(srcId, dstId, srcOffset, dstOffset, size);
         } else {
-            int prevRead = org.lwjgl.opengl.GL15C.glGetInteger(org.lwjgl.opengl.GL32C.GL_COPY_READ_BUFFER_BINDING);
-            int prevWrite = org.lwjgl.opengl.GL15C.glGetInteger(org.lwjgl.opengl.GL32C.GL_COPY_WRITE_BUFFER_BINDING);
+            int prevRead = org.lwjgl.opengl.GL15C.glGetInteger(0x8F36); // GL_COPY_READ_BUFFER_BINDING
+            int prevWrite = org.lwjgl.opengl.GL15C.glGetInteger(0x8F37); // GL_COPY_WRITE_BUFFER_BINDING
             org.lwjgl.opengl.GL15C.glBindBuffer(org.lwjgl.opengl.GL31C.GL_COPY_READ_BUFFER, srcId);
             org.lwjgl.opengl.GL15C.glBindBuffer(org.lwjgl.opengl.GL31C.GL_COPY_WRITE_BUFFER, dstId);
             org.lwjgl.opengl.GL31C.glCopyBufferSubData(
