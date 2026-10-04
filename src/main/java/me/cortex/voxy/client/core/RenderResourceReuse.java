@@ -1,6 +1,7 @@
 package me.cortex.voxy.client.core;
 
 import me.cortex.voxy.client.core.gl.Capabilities;
+import me.cortex.voxy.client.core.gl.GlTexture;
 import me.cortex.voxy.client.core.gpu.IGpuBuffer;
 import me.cortex.voxy.client.core.gpu.IGpuTexture;
 import me.cortex.voxy.client.core.gpu.RenderBackendFactory;
@@ -32,7 +33,10 @@ public class RenderResourceReuse {
     public static IGpuTexture getOrCreateModelStoreTextureAtlas() {
         IGpuTexture atlas = null;
         if (!MODEL_TEXTURE_CACHE.isEmpty()) {
-            atlas = MODEL_TEXTURE_CACHE.removeFirst().zero();
+            atlas = MODEL_TEXTURE_CACHE.removeFirst();
+            if (atlas instanceof GlTexture glTexture) {
+                glTexture.zero();
+            }
         } else {
             atlas = RenderBackendFactory.get().createTexture().store(GL_RGBA8,
                         Integer.numberOfTrailingZeros(ModelFactory.MODEL_TEXTURE_SIZE),
