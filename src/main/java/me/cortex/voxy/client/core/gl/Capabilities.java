@@ -45,6 +45,7 @@ public class Capabilities {
     public final long totalDedicatedMemory;//Bytes, dedicated memory
     public final long totalDynamicMemory;//Bytes, total allocation memory - dedicated memory
     public final boolean compute;
+    public final boolean indirectCount;
     public final boolean indirectParameters;
     public final boolean isIntel;
     public final boolean subgroup;
@@ -58,7 +59,8 @@ public class Capabilities {
         var cap = GL.getCapabilities();
         this.sparseBuffer = cap.GL_ARB_sparse_buffer;
         this.compute = cap.glDispatchComputeIndirect != 0;
-        this.indirectParameters = cap.glMultiDrawElementsIndirectCountARB != 0;
+        this.indirectCount = cap.glMultiDrawElementsIndirectCountARB != 0;
+        this.indirectParameters = cap.glMultiDrawElementsIndirect != 0 || this.indirectCount;
         this.repFragTest = cap.GL_NV_representative_fragment_test;
         this.meshShaders = cap.GL_NV_mesh_shader;
         this.canQueryGpuMemory = cap.GL_NVX_gpu_memory_info;

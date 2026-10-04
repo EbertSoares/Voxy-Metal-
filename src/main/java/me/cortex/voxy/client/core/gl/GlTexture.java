@@ -104,6 +104,11 @@ public class GlTexture extends TrackedObject implements me.cortex.voxy.client.co
         return this.format;
     }
 
+    @Override
+    public int getType() {
+        return this.type;
+    }
+
     public int getPixelTransferFormat() {
         this.assertAllocated();
         return switch (this.format) {
