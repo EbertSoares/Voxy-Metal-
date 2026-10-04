@@ -498,6 +498,36 @@ tasks.register('testShaderCompiler', JavaExec) {
     errorOutput = System.err
 }
 
+tasks.register('verifyMixinClasses') {
+    group = 'verification'
+    description = 'Verify that every class named by each mixin config is present in the compiled output.'
+    dependsOn tasks.named('classes')
+    doLast {
+        def missing = []
+        ['client.voxy.mixins.json', 'common.voxy.mixins.json'].each { configName ->
+            def config = new groovy.json.JsonSlurper().parse(file("src/main/resources/${configName}"))
+            def packagePath = config.package.replace('.', '/')
+            ['mixins', 'client', 'server'].each { section ->
+                (config[section] ?: []).each { className ->
+                    def relativeClass = "${packagePath}/${className.replace('.', '/')}.class"
+                    if (!sourceSets.main.output.classesDirs.files.any { root ->
+                        new File(root, relativeClass).isFile()
+                    }) {
+                        missing.add("${configName}: ${config.package}.${className}")
+                    }
+                }
+            }
+        }
+        if (!missing.isEmpty()) {
+            throw new GradleException("Missing mixin classes:\n  " + missing.join('\n  '))
+        }
+    }
+}
+
+tasks.named('check') {
+    dependsOn tasks.named('verifyMixinClasses')
+}
+
 // M3 verification: open a Metal render pass with clear-color load action and
 // confirm the command buffer commits + completes. Requires macos-arm64 host
 // with libvoxy_metal.dylib built (./gradlew buildMetalNative).

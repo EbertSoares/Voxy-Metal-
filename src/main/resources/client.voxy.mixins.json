@@ -21,7 +21,6 @@
     "minecraft.MixinFogRenderer",
     "minecraft.MixinLevelRenderer",
     "minecraft.MixinLevelRendererBridgeDemo",
-    "minecraft.MixinMinecraft",
     "minecraft.MixinRenderSystem",
     "minecraft.session.MixinClientPacketListener",
     "minecraft.session.MixinMinecraft",
