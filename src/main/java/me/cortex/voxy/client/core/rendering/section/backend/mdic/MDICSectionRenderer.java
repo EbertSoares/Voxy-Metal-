@@ -88,7 +88,7 @@ public class MDICSectionRenderer extends AbstractSectionRenderer<MDICViewport, B
                     ShaderLoader.parse("voxy:lod/gl46/cmdgen.comp"),
                     cmdgenDefines(),
                     null, null,
-                    32, 1, 1,
+                    128, 1, 1,
                     "MDICSectionRenderer.cmdgen"));
     // M12 chunk 3: commandGen prepass is dispatched via ComputeEncoder; no
     // cached glProgram id needed.
@@ -140,7 +140,7 @@ public class MDICSectionRenderer extends AbstractSectionRenderer<MDICViewport, B
                     ShaderLoader.parse(Capabilities.INSTANCE.subgroup ? "voxy:util/prefixsum/inital3.comp" : "voxy:util/prefixsum/simple.comp"),
                     java.util.Map.of("IO_BUFFER", "0"),
                     null, null,
-                    32, 1, 1,
+                    256, 1, 1,
                     "MDICSectionRenderer.prefixSum"));
     // M12 chunk 1: prefixSum prepass is dispatched via ComputeEncoder, so it
     // does not need a cached glProgram id (the encoder pulls it from the
@@ -154,7 +154,7 @@ public class MDICSectionRenderer extends AbstractSectionRenderer<MDICViewport, B
                             "TRANSLUCENT_DISTANCE_BUFFER_BINDING", "5",
                             "TRANSLUCENT_OFFSET", Integer.toString(TRANSLUCENT_OFFSET)),
                     null, null,
-                    32, 1, 1,
+                    128, 1, 1,
                     "MDICSectionRenderer.translucentGen"));
     // M12 chunk 4: translucentGen prepass is dispatched via ComputeEncoder;
     // no cached glProgram id needed.

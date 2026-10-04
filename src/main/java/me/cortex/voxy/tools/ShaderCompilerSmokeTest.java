@@ -1,5 +1,6 @@
 package me.cortex.voxy.tools;
 
+import me.cortex.voxy.client.core.gpu.ComputeLocalSizeParser;
 import me.cortex.voxy.client.core.gpu.shader.RuntimeShaderCompiler;
 
 import java.nio.charset.StandardCharsets;
@@ -104,6 +105,12 @@ public final class ShaderCompilerSmokeTest {
         Path assetsBase = root.getParent().getParent().getParent();
         for (ShaderCase c : cases) {
             String src = expandImports(root.resolve(c.relPath), assetsBase);
+            if (c.stage == RuntimeShaderCompiler.Stage.COMPUTE) {
+                ComputeLocalSizeParser.LocalSize localSize = ComputeLocalSizeParser.parse(
+                        src, c.defines, c.label);
+                System.out.printf("PASS local %dx%dx%d %s%n",
+                        localSize.x(), localSize.y(), localSize.z(), c.label);
+            }
             RuntimeShaderCompiler.Result spvResult;
             try {
                 spvResult = RuntimeShaderCompiler.compile(src, c.stage, c.defines, RuntimeShaderCompiler.Target.VULKAN_SPIRV);

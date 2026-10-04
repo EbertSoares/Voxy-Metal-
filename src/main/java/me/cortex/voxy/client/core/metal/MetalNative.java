@@ -585,8 +585,9 @@ public final class MetalNative {
 
     // ========== Compute Pipeline ==========
 
-    /** Creates a compute pipeline state from a function. */
-    public static native long mtlDeviceNewComputePipelineState(long device, long function);
+    /** Creates a compute pipeline state that must support the shader's total local size. */
+    public static native long mtlDeviceNewComputePipelineState(
+            long device, long function, int maxTotalThreads);
 
     // ========== Memory Utility ==========
 

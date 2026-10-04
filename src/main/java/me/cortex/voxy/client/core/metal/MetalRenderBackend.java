@@ -700,6 +700,23 @@ public class MetalRenderBackend implements RenderBackend {
 
     @Override
     public IGpuPipeline createComputePipeline(ComputePipelineDesc desc) {
+        int localSizeX = desc.localSizeX;
+        int localSizeY = desc.localSizeY;
+        int localSizeZ = desc.localSizeZ;
+        if (desc.computeGlsl != null) {
+            ComputeLocalSizeParser.LocalSize parsed = ComputeLocalSizeParser.parse(
+                    desc.computeGlsl, desc.defines, desc.label);
+            if (parsed.x() != localSizeX || parsed.y() != localSizeY || parsed.z() != localSizeZ) {
+                Logger.warn("Compute pipeline " + desc.label + " declared "
+                        + parsed.x() + "x" + parsed.y() + "x" + parsed.z()
+                        + " threads in GLSL but its descriptor specified "
+                        + localSizeX + "x" + localSizeY + "x" + localSizeZ
+                        + "; using the shader declaration");
+            }
+            localSizeX = parsed.x();
+            localSizeY = parsed.y();
+            localSizeZ = parsed.z();
+        }
         String computeMsl = desc.computeMsl;
         if (computeMsl == null) {
             if (desc.computeGlsl == null) {
@@ -733,7 +750,8 @@ public class MetalRenderBackend implements RenderBackend {
                     throw new RuntimeException("Compute function 'main0'/'main' not found in compiled library");
                 }
             }
-            pipelineState = MetalNative.mtlDeviceNewComputePipelineState(this.device, function);
+            pipelineState = MetalNative.mtlDeviceNewComputePipelineState(
+                    this.device, function, localSizeX * localSizeY * localSizeZ);
             if (pipelineState == 0) {
                 throw new RuntimeException("Compute pipeline state link failed: " + MetalNative.mtlGetLastCompileError());
             }
@@ -743,7 +761,7 @@ public class MetalRenderBackend implements RenderBackend {
 
             MetalComputePipeline result = new MetalComputePipeline(
                     pipelineState, library, function,
-                    desc.localSizeX, desc.localSizeY, desc.localSizeZ);
+                    localSizeX, localSizeY, localSizeZ);
             pipelineState = 0;
             function = 0;
             library = 0;
