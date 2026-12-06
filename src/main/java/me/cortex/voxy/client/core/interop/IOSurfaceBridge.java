@@ -135,7 +135,9 @@ public final class IOSurfaceBridge implements AutoCloseable {
         @Override public int getWidth() { return this.width; }
         @Override public int getHeight() { return this.height; }
         @Override public int getLevels() { return 1; }
-        @Override public int getFormat() { return 0x8058 /* GL_RGBA8 — Metal sees BGRA8Unorm */; }
+        // 0x80E1 = MetalFormatUtil.GL_BGRA8_BRIDGE sentinel (BGRA8Unorm, the
+        // bridge's real MTL format). Hardcoded to avoid an LWJGL import here.
+        @Override public int getFormat() { return 0x80E1; }
         @Override public int getType() { return 0x0DE1 /* GL_TEXTURE_2D */; }
         @Override public me.cortex.voxy.client.core.gpu.IGpuTexture store(int format, int levels, int width, int height) { return this; }
         @Override public me.cortex.voxy.client.core.gpu.IGpuTexture createView() { return this; }
@@ -183,6 +185,10 @@ public final class IOSurfaceBridge implements AutoCloseable {
 
     @Override
     public void close() {
+        if (this.gpuTextureView != null) {
+            me.cortex.voxy.client.core.metal.MetalHandleMap.unregister(this.gpuTextureView.id());
+            this.gpuTextureView = null;
+        }
         if (this.metalTextureHandle != 0) {
             MetalNative.mtlRelease(this.metalTextureHandle);
             this.metalTextureHandle = 0;

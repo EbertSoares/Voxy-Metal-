@@ -48,13 +48,14 @@ public class ModelStore {
         glSamplerParameteri(this.blockSampler, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_LINEAR);
         glSamplerParameteri(this.blockSampler, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
         glSamplerParameteri(this.blockSampler, GL_TEXTURE_MIN_LOD, 0);
-        glSamplerParameteri(this.blockSampler, GL_TEXTURE_MAX_LOD, mipLvl);//Integer.numberOfTrailingZeros(ModelFactory.MODEL_TEXTURE_SIZE)
+        int atlasMaxMip = Math.min(mipLvl, ModelFactory.LAYERS - 1);
+        glSamplerParameteri(this.blockSampler, GL_TEXTURE_MAX_LOD, atlasMaxMip);
 
         this.atlasSampler = RenderBackendFactory.get().createSampler(SamplerDesc.builder()
                 .filter(SamplerDesc.Filter.NEAREST, SamplerDesc.Filter.NEAREST)
                 .mipFilter(SamplerDesc.MipFilter.LINEAR)
                 .wrap(SamplerDesc.Wrap.CLAMP_TO_EDGE, SamplerDesc.Wrap.CLAMP_TO_EDGE)
-                .lod(0, mipLvl)
+                .lod(0, atlasMaxMip)
                 .label("Voxy.ModelAtlasSampler")
                 .build());
     }

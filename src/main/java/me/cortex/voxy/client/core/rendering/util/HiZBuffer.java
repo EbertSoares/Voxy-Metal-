@@ -6,7 +6,10 @@ import me.cortex.voxy.client.core.gl.shader.Shader;
 import me.cortex.voxy.client.core.gl.shader.ShaderType;
 import me.cortex.voxy.client.core.gpu.IGpuFramebuffer;
 import me.cortex.voxy.client.core.gpu.IGpuTexture;
+import me.cortex.voxy.client.core.gpu.RenderBackend;
 import me.cortex.voxy.client.core.gpu.RenderBackendFactory;
+import me.cortex.voxy.client.core.gpu.RenderEncoder;
+import me.cortex.voxy.client.core.gpu.RenderPassDesc;
 import org.lwjgl.opengl.GL11;
 
 import static org.lwjgl.opengl.ARBDirectStateAccess.*;
@@ -24,6 +27,7 @@ import static me.cortex.voxy.client.core.gl.GLCompat.textureParameteri;
 import static me.cortex.voxy.client.core.gl.GLCompat.bindTextureUnit;
 
 public class HiZBuffer {
+    private final RenderBackend backend = RenderBackendFactory.get();
     private final Shader hiz;
     private final IGpuFramebuffer fb = RenderBackendFactory.get().createFramebuffer().name("HiZ");
     private final int sampler = glGenSamplers();
@@ -93,6 +97,30 @@ public class HiZBuffer {
                 this.texture = null;
             }
             this.alloc(targetW, targetH);
+            if (this.backend.getType() != me.cortex.voxy.client.core.gpu.BackendType.OPENGL) {
+                this.zeroFillPyramid();
+            }
+        }
+    }
+
+    /** Metal texture contents start undefined; HOT requires a real zero pyramid. */
+    private void zeroFillPyramid() {
+        int currentWidth = this.width;
+        int currentHeight = this.height;
+        // Clear to the far plane (reverse-Z aware) so every section trivially
+        // passes the HiZ occlusion test until the real mip chain lands.
+        float farDepth = this.properties.clearDepth();
+        for (int level = 0; level < this.levels; level++) {
+            try (RenderEncoder ignored = this.backend.beginRenderPass(
+                    RenderPassDesc.builder(currentWidth, currentHeight)
+                            .depthAttachment(this.texture, level,
+                                    RenderPassDesc.LoadAction.CLEAR,
+                                    RenderPassDesc.StoreAction.STORE, farDepth)
+                            .build())) {
+                // The attachment load action performs the clear.
+            }
+            currentWidth = Math.max(currentWidth / 2, 1);
+            currentHeight = Math.max(currentHeight / 2, 1);
         }
     }
 

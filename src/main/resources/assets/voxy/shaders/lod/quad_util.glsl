@@ -110,6 +110,11 @@ uvec3 makeRemainingAttributes(const in BlockModel model, const in Quad quad, uin
     attributes.x = packVec4(tinting);
     attributes.y = conditionalTinting;
     attributes.z = addin|(face<<8);
+    #ifdef VOXY_LOD_DIST_MIP
+    // The low byte is already used by translucent alpha/addin data. Carry
+    // the quad's LOD scale in otherwise-unused bits for the fragment shader.
+    attributes.z |= (lodLevel&7u)<<16;
+    #endif
     #endif
 
     return attributes;
@@ -150,9 +155,13 @@ void setupQuad(out QuadData quad, const in Quad rawQuad, uvec2 sPos, bool genera
     quad.uvCorner = faceSize.xz;
 }
 
-vec4 getQuadCornerPos(in QuadData quad, uint cornerId) {
+vec3 getQuadCornerPoint(in QuadData quad, uint cornerId) {
     vec2 cornerMask = vec2((cornerId>>1)&1u, cornerId&1u)*quad.lodScale;
-    vec3 point = quad.basePoint + swizzelDataAxis(quad.axis,vec3(quad.quadSizeAddin*cornerMask,0));
+    return quad.basePoint + swizzelDataAxis(quad.axis,vec3(quad.quadSizeAddin*cornerMask,0));
+}
+
+vec4 getQuadCornerPos(in QuadData quad, uint cornerId) {
+    vec3 point = getQuadCornerPoint(quad, cornerId);
     vec4 pos = MVP * vec4(point, 1.0f);
     pos.xy += taaOffset*pos.w;
     return pos;

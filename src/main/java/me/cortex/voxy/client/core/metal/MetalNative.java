@@ -301,6 +301,19 @@ public final class MetalNative {
             long indexBuffer, long indexBufferOffset,
             int instanceCount, int baseVertex, int baseInstance);
 
+    /**
+     * CPU-lowers a sequence of 20-byte DrawElementsIndirectCommand records to
+     * direct Metal draws in one JNI transition. Each draw mirrors firstInstance
+     * into a 16-byte vertex inline constant at binding 6 before it is encoded.
+     * Returns false without encoding any draws when the command range is invalid
+     * or the indirect buffer is not CPU visible.
+     */
+    public static native boolean mtlRenderEncoderDrawIndexedPrimitivesBatch(
+            long encoder, int primitiveType, int indexType,
+            long indexBuffer, long indexBufferOffset,
+            long indirectBuffer, long indirectOffset,
+            int drawCount, int stride);
+
     // --- Render encoder per-stage resource binding ---
 
     public static native void mtlRenderEncoderSetVertexBuffer(long encoder, long buffer, long offset, int index);

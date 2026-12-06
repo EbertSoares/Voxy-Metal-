@@ -4,6 +4,7 @@ package me.cortex.voxy.client.core.rendering.section.backend.mdic;
 import me.cortex.voxy.client.RenderStatistics;
 import me.cortex.voxy.client.VoxyClient;
 import me.cortex.voxy.client.core.AbstractRenderPipeline;
+import me.cortex.voxy.client.core.VoxyRenderSystem;
 import me.cortex.voxy.client.core.gl.Capabilities;
 import me.cortex.voxy.client.core.gpu.BackendType;
 import me.cortex.voxy.client.core.gpu.ComputeEncoder;
@@ -71,6 +72,7 @@ public class MDICSectionRenderer extends AbstractSectionRenderer<MDICViewport, B
     private final me.cortex.voxy.client.core.gpu.IGpuPipeline translucentTerrainPipeline;
     private final int terrainProgram;
     private final int translucentTerrainProgram;
+    private final me.cortex.voxy.client.core.gpu.IGpuSampler metalBoundSampler;
 
     // M9 migration: MDIC's 5 non-Iris-patched shaders (4 compute + 1 graphics)
     // now flow through RenderBackend.create*Pipeline so they compile cleanly on
@@ -246,8 +248,129 @@ public class MDICSectionRenderer extends AbstractSectionRenderer<MDICViewport, B
             // Only the Minecraft depth-bounds texture still belongs to the GL
             // compositor, so omit that independent test on Metal for now.
             if (this.backend.getType() != BackendType.OPENGL) {
-                opaqueDefines.put("VOXY_NO_DEPTH_BOUND", "");
-                translucentDefines.put("VOXY_NO_DEPTH_BOUND", "");
+                if (this.pipeline.useEnvFog()) {
+                    opaqueDefines.put("USE_ENV_FOG", "");
+                    translucentDefines.put("USE_ENV_FOG", "");
+                }
+                if ("1".equals(System.getenv("VOXY_NO_DEPTH_BOUND"))) {
+                    opaqueDefines.put("VOXY_NO_DEPTH_BOUND", "");
+                    translucentDefines.put("VOXY_NO_DEPTH_BOUND", "");
+                }
+                if ("1".equals(System.getenv("VOXY_BOUND_DEBUG"))) {
+                    opaqueDefines.put("VOXY_BOUND_DEBUG", "");
+                    translucentDefines.put("VOXY_BOUND_DEBUG", "");
+                }
+                // Metal does not propagate an indirect command's baseInstance
+                // to the shader on Apple Silicon. MetalRenderEncoder supplies
+                // the value explicitly through a tiny per-draw UBO.
+                opaqueDefines.put("VOXY_METAL_BI_FIX", "");
+                translucentDefines.put("VOXY_METAL_BI_FIX", "");
+                // The legacy GL post path treats the opaque fragment alpha as
+                // scratch metadata (face/LOD/AO bits).  The Metal IOSurface is
+                // later composited with premultiplied-alpha blending, where
+                // those bits would incorrectly make opaque terrain translucent
+                // and wash it toward the sky/fog colour.  Only the opaque Metal
+                // pipeline must normalize alpha; translucent water keeps its
+                // real alpha contract.
+                opaqueDefines.put("VOXY_FORCE_OPAQUE_ALPHA", "");
+                if (!"0".equals(System.getenv("VOXY_METAL_DEPTH_MRT"))) {
+                    opaqueDefines.put("VOXY_METAL_DEPTH_MRT", "");
+                }
+
+                // The OpenGL path runs Voxy's SSAO pass between opaque and
+                // translucent terrain.  That compute pass is not available on
+                // the Metal backend yet, which leaves distant opaque LODs a
+                // little brighter than Sodium's AO-darkened near terrain and
+                // makes the hand-off ring visible.  Keep the compensation
+                // Metal/opaque-only; 1.0 is an explicit diagnostic opt-out.
+                float lodBrightness = 0.92f;
+                String lodBrightnessEnv = System.getenv("VOXY_LOD_BRIGHTNESS");
+                if (lodBrightnessEnv != null && !lodBrightnessEnv.isBlank()) {
+                    try {
+                        lodBrightness = Float.parseFloat(lodBrightnessEnv.trim());
+                    } catch (NumberFormatException ignored) {
+                        lodBrightness = 0.92f;
+                    }
+                }
+                if (lodBrightness != 1.0f) {
+                    opaqueDefines.put("VOXY_LOD_BRIGHTNESS",
+                            String.format(java.util.Locale.ROOT, "%.4f", lodBrightness));
+                    Logger.info("Voxy Metal: opaque LOD brightness compensation=" + lodBrightness);
+                }
+
+                // Screen-space derivatives become unstable for Voxy's tiny
+                // distant quads after GLSL -> MSL translation and can select
+                // the smallest atlas mip for nearly every face.  That reduces
+                // each block texture to its average colour (the pale "paper"
+                // terrain seen on Metal).  Use the full-resolution atlas by
+                // default; setting VOXY_LOD_FIXED_MIP=0 keeps the derivative
+                // path available for diagnostics.
+                String fixedMipEnv = System.getenv("VOXY_LOD_FIXED_MIP");
+                boolean fixedMip = fixedMipEnv == null || !"0".equals(fixedMipEnv.trim());
+                if (fixedMip) {
+                    opaqueDefines.put("VOXY_LOD_FIXED_MIP", "");
+                    translucentDefines.put("VOXY_LOD_FIXED_MIP", "");
+                }
+
+                // Fixed mip 0 solved the original derivative collapse but
+                // over-sharpens one-pixel distant faces into white moire.
+                // Select the atlas mip analytically from world distance,
+                // LOD scale and this frame's projection instead. This takes
+                // precedence over the fixed-mip fallback in quads.frag.
+                String distMipEnv = System.getenv("VOXY_LOD_DIST_MIP");
+                boolean distanceMip = distMipEnv == null || !"0".equals(distMipEnv.trim());
+                if (distanceMip) {
+                    float mipBias = 0.0f;
+                    String biasEnv = System.getenv("VOXY_LOD_MIP_BIAS");
+                    if (biasEnv != null && !biasEnv.isBlank()) {
+                        try {
+                            mipBias = Float.parseFloat(biasEnv.trim());
+                        } catch (NumberFormatException ignored) {
+                            mipBias = 0.0f;
+                        }
+                    }
+                    String maxMip = String.format(java.util.Locale.ROOT, "%.1f",
+                            (float) (me.cortex.voxy.client.core.model.ModelFactory.LAYERS - 1));
+                    String bias = String.format(java.util.Locale.ROOT, "%.4f", mipBias);
+                    opaqueDefines.put("VOXY_LOD_DIST_MIP", "");
+                    opaqueDefines.put("VOXY_ATLAS_MAX_LOD", maxMip);
+                    opaqueDefines.put("VOXY_LOD_DIST_MIP_BIAS", bias);
+                    translucentDefines.put("VOXY_LOD_DIST_MIP", "");
+                    translucentDefines.put("VOXY_ATLAS_MAX_LOD", maxMip);
+                    translucentDefines.put("VOXY_LOD_DIST_MIP_BIAS", bias);
+                    boolean slopeMip = !"0".equals(System.getenv("VOXY_LOD_SLOPE_MIP"));
+                    if (slopeMip) {
+                        opaqueDefines.put("VOXY_LOD_SLOPE_MIP", "");
+                        translucentDefines.put("VOXY_LOD_SLOPE_MIP", "");
+                    }
+                    Logger.info("Voxy Metal: analytic distance atlas mips enabled (max="
+                            + maxMip + ", bias=" + bias + ", slopeCap="
+                            + (slopeMip ? "+1" : "off") + ")");
+                }
+                if ("1".equals(System.getenv("VOXY_DEBUG_TINT"))) {
+                    opaqueDefines.put("VOXY_DEBUG_TINT", "");
+                    Logger.info("Voxy Metal diagnostic: showing raw biome-tint payload");
+                }
+                if ("1".equals(System.getenv("VOXY_DEBUG_TINT_DECISION"))) {
+                    opaqueDefines.put("VOXY_DEBUG_TINT_DECISION", "");
+                    Logger.info("Voxy Metal diagnostic: showing biome-tint decision");
+                }
+                if ("1".equals(System.getenv("VOXY_DEBUG_ATLAS"))) {
+                    opaqueDefines.put("VOXY_DEBUG_ATLAS", "");
+                    Logger.info("Voxy Metal diagnostic: showing filtered atlas colour");
+                }
+                if ("1".equals(System.getenv("VOXY_DEBUG_MIP"))) {
+                    opaqueDefines.put("VOXY_DEBUG_MIP", "");
+                    Logger.info("Voxy Metal diagnostic: showing analytic mip level");
+                }
+                if ("1".equals(System.getenv("VOXY_DEBUG_TINTED_ATLAS"))) {
+                    opaqueDefines.put("VOXY_DEBUG_TINTED_ATLAS", "");
+                    Logger.info("Voxy Metal diagnostic: showing atlas multiplied by biome tint");
+                }
+                if ("1".equals(System.getenv("VOXY_DEBUG_LIGHTING"))) {
+                    opaqueDefines.put("VOXY_DEBUG_LIGHTING", "");
+                    Logger.info("Voxy Metal diagnostic: showing packed lighting multiplier");
+                }
             }
 
             // NOTE: MDIC terrain pipelines do NOT opt into supportIndirectCommandBuffers.
@@ -270,12 +393,22 @@ public class MDICSectionRenderer extends AbstractSectionRenderer<MDICViewport, B
             me.cortex.voxy.client.core.gpu.PipelineState translucentState
                     = me.cortex.voxy.client.core.gpu.PipelineState.TRANSLUCENT_MESH;
             if (this.backend.getType() != BackendType.OPENGL) {
+                // Metal bakes depth state into the pipeline, while GL sets
+                // glDepthFunc per draw from RenderProperties. Mirror the
+                // properties here: modern MC uses reverse-Z (GREATER_EQUAL +
+                // clear 0.0); hardcoding LESS_EQUAL inverts LOD self-occlusion
+                // (farthest wins per pixel → sparse pale static).
+                var depthCompare = this.properties.isReverseZ()
+                        ? me.cortex.voxy.client.core.gpu.PipelineState.CompareOp.GREATER_EQUAL
+                        : me.cortex.voxy.client.core.gpu.PipelineState.CompareOp.LESS_EQUAL;
                 opaqueState = new me.cortex.voxy.client.core.gpu.PipelineState(
-                        me.cortex.voxy.client.core.gpu.PipelineState.DepthState.DEFAULT,
+                        new me.cortex.voxy.client.core.gpu.PipelineState.DepthState(
+                                true, true, depthCompare),
                         me.cortex.voxy.client.core.gpu.PipelineState.BlendState.OPAQUE,
                         me.cortex.voxy.client.core.gpu.PipelineState.RasterState.NO_CULL);
                 translucentState = new me.cortex.voxy.client.core.gpu.PipelineState(
-                        me.cortex.voxy.client.core.gpu.PipelineState.DepthState.TEST_NO_WRITE,
+                        new me.cortex.voxy.client.core.gpu.PipelineState.DepthState(
+                                true, false, depthCompare),
                         me.cortex.voxy.client.core.gpu.PipelineState.BlendState.PREMULTIPLIED_ALPHA,
                         me.cortex.voxy.client.core.gpu.PipelineState.RasterState.NO_CULL);
             }
@@ -283,7 +416,17 @@ public class MDICSectionRenderer extends AbstractSectionRenderer<MDICViewport, B
                     new me.cortex.voxy.client.core.gpu.GraphicsPipelineDesc(
                             vertex, frag, opaqueDefines,
                             null, null, null, null,
-                            GL_RGBA8,
+                            // Metal renders into the BGRA8 IOSurface bridge;
+                            // the pipeline format must match the pass texture
+                            // or Metal discards the draws. GL keeps RGBA8.
+                            this.backend.getType() != BackendType.OPENGL
+                                    && !"0".equals(System.getenv("VOXY_METAL_DEPTH_MRT"))
+                                    ? new int[]{
+                                            me.cortex.voxy.client.core.metal.MetalFormatUtil.GL_BGRA8_BRIDGE,
+                                            me.cortex.voxy.client.core.metal.MetalFormatUtil.GL_BGRA8_BRIDGE}
+                                    : new int[]{this.backend.getType() != BackendType.OPENGL
+                                            ? me.cortex.voxy.client.core.metal.MetalFormatUtil.GL_BGRA8_BRIDGE
+                                            : GL_RGBA8},
                             me.cortex.voxy.client.core.gpu.VertexLayout.EMPTY,
                             opaqueState,
                             "MDIC.terrain"));
@@ -291,13 +434,30 @@ public class MDICSectionRenderer extends AbstractSectionRenderer<MDICViewport, B
                     new me.cortex.voxy.client.core.gpu.GraphicsPipelineDesc(
                             vertex, frag, translucentDefines,
                             null, null, null, null,
-                            GL_RGBA8,
+                            this.backend.getType() != BackendType.OPENGL
+                                    && !"0".equals(System.getenv("VOXY_METAL_DEPTH_MRT"))
+                                    ? new int[]{
+                                            me.cortex.voxy.client.core.metal.MetalFormatUtil.GL_BGRA8_BRIDGE,
+                                            me.cortex.voxy.client.core.metal.MetalFormatUtil.GL_BGRA8_BRIDGE}
+                                    : new int[]{this.backend.getType() != BackendType.OPENGL
+                                            ? me.cortex.voxy.client.core.metal.MetalFormatUtil.GL_BGRA8_BRIDGE
+                                            : GL_RGBA8},
                             me.cortex.voxy.client.core.gpu.VertexLayout.EMPTY,
                             translucentState,
                             "MDIC.translucentTerrain"));
             this.terrainProgram = mdicProgramId(this.terrainPipeline);
             this.translucentTerrainProgram = mdicProgramId(this.translucentTerrainPipeline);
         }
+
+        this.metalBoundSampler = this.backend.getType() == BackendType.OPENGL ? null
+                : this.backend.createSampler(me.cortex.voxy.client.core.gpu.SamplerDesc.builder()
+                .filter(me.cortex.voxy.client.core.gpu.SamplerDesc.Filter.NEAREST,
+                        me.cortex.voxy.client.core.gpu.SamplerDesc.Filter.NEAREST)
+                .mipFilter(me.cortex.voxy.client.core.gpu.SamplerDesc.MipFilter.NOT_MIPMAPPED)
+                .wrap(me.cortex.voxy.client.core.gpu.SamplerDesc.Wrap.CLAMP_TO_EDGE,
+                        me.cortex.voxy.client.core.gpu.SamplerDesc.Wrap.CLAMP_TO_EDGE)
+                .label("MDIC.metalBoundSampler")
+                .build());
 
         if (this.pipeline.hasTAA()) {
             this.cullShader = Shader.make()
@@ -330,7 +490,8 @@ public class MDICSectionRenderer extends AbstractSectionRenderer<MDICViewport, B
     }
 
     private void uploadUniformBuffer(MDICViewport viewport) {
-        long ptr = UploadStream.INSTANCE.upload(this.uniform, 0, 1024);
+        long base = UploadStream.INSTANCE.upload(this.uniform, 0, 1024);
+        long ptr = base;
         
         var mat = new Matrix4f(viewport.MVP);
         mat.translate(-viewport.innerTranslation.x, -viewport.innerTranslation.y, -viewport.innerTranslation.z);
@@ -344,6 +505,47 @@ public class MDICSectionRenderer extends AbstractSectionRenderer<MDICViewport, B
         }
         MemoryUtil.memPutInt(ptr, viewport.frameId&0x7fffffff); ptr += 4;
         viewport.innerTranslation.getToAddress(ptr); ptr += 4*3;
+
+        // Match NormalRenderPipeline.finish exactly. When environmental fog
+        // is disabled these 32 bytes remain zero, so the Metal shader path is
+        // a strict no-op and cannot alter colours.
+        long fogBase = base + 96;
+        if (this.pipeline.useEnvFog() && viewport.fogParameters != null) {
+            float start = viewport.fogParameters.environmentalStart();
+            float end = viewport.fogParameters.environmentalEnd();
+            if (Math.abs(end - start) > 1.0f) {
+                float invEndFogDelta = 1.0f / (end - start);
+                float endDistance = Math.max(VoxyRenderSystem.getRenderDistance(), 20 * 16);
+                endDistance *= (float) Math.sqrt(3.0);
+                float startDelta = -start * invEndFogDelta;
+                MemoryUtil.memPutFloat(fogBase, invEndFogDelta);
+                MemoryUtil.memPutFloat(fogBase + 4, startDelta);
+                MemoryUtil.memPutFloat(fogBase + 8,
+                        Math.clamp(endDistance * invEndFogDelta + startDelta, 0.0f, 1.0f));
+                MemoryUtil.memPutFloat(fogBase + 12, 0.0f);
+                MemoryUtil.memPutFloat(fogBase + 16, viewport.fogParameters.red());
+                MemoryUtil.memPutFloat(fogBase + 20, viewport.fogParameters.green());
+                MemoryUtil.memPutFloat(fogBase + 24, viewport.fogParameters.blue());
+                MemoryUtil.memPutFloat(fogBase + 28, viewport.fogParameters.alpha());
+            } else {
+                MemoryUtil.memSet(fogBase, 0, 32);
+            }
+        } else {
+            MemoryUtil.memSet(fogBase, 0, 32);
+        }
+
+        // Offset 128 follows the two environmental-fog vec4s.
+        // x is world units covered by one screen pixel per unit view distance:
+        // 2*tan(fovY/2)/height == 2/(projection.m11*height).
+        float projectionScale = 0.0f;
+        float m11 = Math.abs(viewport.projection.m11());
+        if (Float.isFinite(m11) && m11 > 1e-6f && viewport.height > 0) {
+            projectionScale = 2.0f / (m11 * viewport.height);
+        }
+        MemoryUtil.memPutFloat(base + 128, projectionScale);
+        MemoryUtil.memPutFloat(base + 132, 0.0f);
+        MemoryUtil.memPutFloat(base + 136, 0.0f);
+        MemoryUtil.memPutFloat(base + 140, 0.0f);
 
         UploadStream.INSTANCE.commit();
     }
@@ -447,18 +649,14 @@ public class MDICSectionRenderer extends AbstractSectionRenderer<MDICViewport, B
      */
     public void renderOpaqueMetal(me.cortex.voxy.client.core.gpu.RenderEncoder encoder, MDICViewport viewport) {
         if (this.geometryManager.getSectionCount() == 0) return;
-        // The uniform was already uploaded inside buildDrawCalls; uploading
-        // again here would clobber the SceneUniform with a new pointer in the
-        // same frame. Only re-upload if the call path skipped buildDrawCalls.
-        // Conservative: re-upload — UploadStream coalesces and this matches
-        // the GL renderOpaque pattern.
-        this.uploadUniformBuffer(viewport);
         if (this.terrainPipeline == null) {
             // Iris-patched path — GL-only by construction (see d9627907). Should
             // never hit on Metal because RenderPipelineFactory gates Iris pipeline.
             return;
         }
         int maxDrawCount = Math.min((int)(this.geometryManager.getSectionCount()*4.4+128), 400_000);
+        maxDrawCount = metalDrawCount(viewport, 4L * 3L, maxDrawCount);
+        if (maxDrawCount == 0) return;
         this.renderTerrainMetal(encoder, this.terrainPipeline, viewport, 0L, maxDrawCount);
     }
 
@@ -474,6 +672,8 @@ public class MDICSectionRenderer extends AbstractSectionRenderer<MDICViewport, B
         if (this.geometryManager.getSectionCount() == 0) return;
         if (this.terrainPipeline == null) return;
         int maxDrawCount = Math.min(this.geometryManager.getSectionCount(), 100_000);
+        maxDrawCount = metalDrawCount(viewport, 4L * 5L, maxDrawCount);
+        if (maxDrawCount == 0) return;
         this.renderTerrainMetal(encoder, this.terrainPipeline, viewport,
                 /*indirectOffset bytes*/ (long) TEMPORAL_OFFSET * 5L * 4L,
                 maxDrawCount);
@@ -493,9 +693,23 @@ public class MDICSectionRenderer extends AbstractSectionRenderer<MDICViewport, B
         if (this.geometryManager.getSectionCount() == 0) return;
         if (this.translucentTerrainPipeline == null) return;
         int translucentMax = Math.min(this.geometryManager.getSectionCount(), 100_000);
+        translucentMax = metalDrawCount(viewport, 4L * 4L, translucentMax);
+        if (translucentMax == 0) return;
         this.renderTerrainMetal(encoder, this.translucentTerrainPipeline, viewport,
                 /*indirectOffset bytes*/ (long) TRANSLUCENT_OFFSET * 5L * 4L,
                 translucentMax);
+    }
+
+    /** Read the compact GPU-written draw count after runPipelineMetal's submit-and-wait. */
+    private static int metalDrawCount(MDICViewport viewport, long countOffset, int upperBound) {
+        if (viewport.drawCountCallBuffer instanceof me.cortex.voxy.client.core.metal.MetalBuffer buffer) {
+            long address = buffer.getContentsPtr();
+            if (address != 0) {
+                int actual = MemoryUtil.memGetInt(address + countOffset);
+                if (Integer.compareUnsigned(actual, upperBound) < 0) return actual;
+            }
+        }
+        return upperBound;
     }
 
     private void renderTerrainMetal(me.cortex.voxy.client.core.gpu.RenderEncoder encoder,
@@ -509,6 +723,10 @@ public class MDICSectionRenderer extends AbstractSectionRenderer<MDICViewport, B
         encoder.setBuffer(2, this.geometryManager.getMetadataBuffer(), 0);
         this.modelStore.bindBuffers(encoder, 3, 4, 0);
         LightMapHelper.bindMetal(encoder, 1, viewport.frameId);
+        if (viewport.metalBoundMask() != null && this.metalBoundSampler != null) {
+            encoder.setTexture(2, viewport.metalBoundMask());
+            encoder.setSampler(2, this.metalBoundSampler);
+        }
         encoder.setBuffer(5, viewport.positionScratchBuffer, 0);
         // Binding 2 (depthBoundingBuffer) stays disabled by VOXY_NO_DEPTH_BOUND
         // until the Minecraft depth texture is mirrored/imported into Metal.
@@ -566,16 +784,8 @@ public class MDICSectionRenderer extends AbstractSectionRenderer<MDICViewport, B
         if (this.geometryManager.getSectionCount() == 0) return;
         this.uploadUniformBuffer(viewport);
 
-        // On non-GL backends the renderer issues `drawIndexedIndirect` against
-        // viewport.drawCallBuffer with a CPU-side `maxDrawCount` upper bound
-        // (Metal has no count-aware MDI without an ICB, and MDIC's terrain
-        // pipeline opts out of ICB — see gotcha #16). Zeroing the cmdBuffer
-        // first means slots beyond what commandGen fills hold instanceCount=0,
-        // so those iterations no-op instead of replaying stale draws from
-        // the previous frame.
-        if (this.backend.getType() != BackendType.OPENGL) {
-            viewport.drawCallBuffer.zero();
-        }
+        // Metal reads the compact GPU-written draw counts after the mandatory
+        // submit-and-wait, so stale tail slots are never encoded.
 
         //Can do a sneeky trick, since the sectionRenderList is a list to things to render, it invokes the culler
         // which only marks visible sections
@@ -784,5 +994,6 @@ public class MDICSectionRenderer extends AbstractSectionRenderer<MDICViewport, B
         this.translucentGenPipeline.close();
         this.prefixSumPipeline.close();
         this.statisticsBuffer.free();
+        if (this.metalBoundSampler != null) this.metalBoundSampler.close();
     }
 }

@@ -5,6 +5,7 @@ import me.cortex.voxy.client.core.gpu.IGpuPipeline;
 import me.cortex.voxy.client.core.gpu.IGpuSampler;
 import me.cortex.voxy.client.core.gpu.IGpuTexture;
 import me.cortex.voxy.client.core.gpu.RenderEncoder;
+import org.lwjgl.system.MemoryUtil;
 
 /**
  * Metal-side {@link RenderEncoder}. Wraps a single MTLRenderCommandEncoder
@@ -15,6 +16,9 @@ import me.cortex.voxy.client.core.gpu.RenderEncoder;
  * downcasts {@link IGpuPipeline} to its Metal-specific implementation.
  */
 public final class MetalRenderEncoder implements RenderEncoder {
+
+    private static volatile boolean nativeIndexedDrawBatchAvailable =
+            !"0".equals(System.getenv("VOXY_METAL_NATIVE_BATCH"));
 
     private long encoderHandle;
     /** Index buffer remembered between bindIndexBuffer() and drawIndexed(). */
@@ -166,14 +170,58 @@ public final class MetalRenderEncoder implements RenderEncoder {
         }
         long indirectBuf = bufferHandle(buffer);
         if (indirectBuf == 0) throw new IllegalArgumentException("drawIndexedIndirect: indirect buffer is null");
+        validateIndirectRange(buffer, offset, drawCount, stride, 20);
         int metalPrimitive = mapPrimitiveType(primitiveType);
+        if (nativeIndexedDrawBatchAvailable) {
+            try {
+                if (!MetalNative.mtlRenderEncoderDrawIndexedPrimitivesBatch(
+                        this.encoderHandle, metalPrimitive, this.boundIndexType,
+                        this.boundIndexBuffer, this.boundIndexBufferOffset,
+                        indirectBuf, offset, drawCount, stride)) {
+                    throw new IllegalArgumentException(
+                            "drawIndexedIndirect: invalid command range or non-CPU-visible indirect buffer");
+                }
+                return;
+            } catch (UnsatisfiedLinkError ignored) {
+                // Allow a development checkout with an older dylib to keep
+                // running through the established Java/JNI per-draw fallback.
+                nativeIndexedDrawBatchAvailable = false;
+            }
+        }
+        long indirectContents = buffer instanceof MetalBuffer mb ? mb.getContentsPtr() : 0;
+        if (indirectContents == 0) {
+            throw new IllegalStateException("drawIndexedIndirect requires a CPU-visible Metal indirect buffer");
+        }
+        long perDrawScratchAddr = MemoryUtil.memAddress(this.perDrawScratch);
+        long indexBytes = this.boundIndexType == MetalNative.MTLIndexTypeUInt16 ? 2L : 4L;
         for (int i = 0; i < drawCount; i++) {
-            MetalNative.mtlRenderEncoderDrawIndexedPrimitivesIndirect(this.encoderHandle,
-                    metalPrimitive, this.boundIndexType,
-                    this.boundIndexBuffer, this.boundIndexBufferOffset,
-                    indirectBuf, offset + (long) i * stride);
+            long commandAddress = offset + (long) i * stride;
+            // Decode DrawElementsIndirectCommand explicitly. Apple's indexed
+            // indirect path has produced incorrect vertex/base-instance
+            // semantics for this renderer, even when baseInstance is mirrored
+            // through a UBO. Direct draws preserve the exact GL command fields
+            // and provide a correctness-first fallback for the Metal port.
+            int indexCount = MemoryUtil.memGetInt(indirectContents + commandAddress);
+            int instanceCount = MemoryUtil.memGetInt(indirectContents + commandAddress + 4);
+            int firstIndex = MemoryUtil.memGetInt(indirectContents + commandAddress + 8);
+            int baseVertex = MemoryUtil.memGetInt(indirectContents + commandAddress + 12);
+            int baseInstance = MemoryUtil.memGetInt(indirectContents + commandAddress + 16);
+            if (indexCount == 0 || instanceCount == 0) continue;
+
+            MemoryUtil.memPutInt(perDrawScratchAddr, baseInstance);
+            MetalNative.mtlRenderEncoderSetVertexBytes(this.encoderHandle,
+                    perDrawScratchAddr, 16, VOXY_METAL_PER_DRAW_UBO_BINDING);
+            MetalNative.mtlRenderEncoderDrawIndexedPrimitives(this.encoderHandle,
+                    metalPrimitive, indexCount, this.boundIndexType,
+                    this.boundIndexBuffer,
+                    this.boundIndexBufferOffset + Integer.toUnsignedLong(firstIndex) * indexBytes,
+                    instanceCount, baseVertex, baseInstance);
         }
     }
+
+    private final java.nio.ByteBuffer perDrawScratch =
+            MemoryUtil.memCalloc(16).order(java.nio.ByteOrder.nativeOrder());
+    private static final int VOXY_METAL_PER_DRAW_UBO_BINDING = 6;
 
     @Override
     public void drawIndexedIndirectCount(int primitiveType,
@@ -215,6 +263,7 @@ public final class MetalRenderEncoder implements RenderEncoder {
         MetalNative.mtlEncoderEndEncoding(this.encoderHandle);
         MetalNative.mtlRelease(this.encoderHandle);
         this.encoderHandle = 0;
+        MemoryUtil.memFree(this.perDrawScratch);
     }
 
     private static long bufferHandle(IGpuBuffer buffer) {
@@ -224,6 +273,29 @@ public final class MetalRenderEncoder implements RenderEncoder {
                     "MetalRenderEncoder expected MetalBuffer, got " + buffer.getClass().getName());
         }
         return mb.handle();
+    }
+
+    private static void validateIndirectRange(IGpuBuffer buffer, long offset,
+                                               int drawCount, int stride,
+                                               int commandSize) {
+        if (offset < 0 || drawCount < 0 || (drawCount > 0 && stride < commandSize)) {
+            throw new IllegalArgumentException(
+                    "Invalid indirect draw range: offset=" + offset
+                            + ", drawCount=" + drawCount + ", stride=" + stride);
+        }
+        if (drawCount == 0) return;
+
+        long remainingCommands = drawCount - 1L;
+        if (remainingCommands != 0 && stride > (Long.MAX_VALUE - offset) / remainingCommands) {
+            throw new IllegalArgumentException("Indirect draw range overflows signed address space");
+        }
+        long lastOffset = offset + remainingCommands * stride;
+        long bufferSize = buffer.size();
+        if (bufferSize < commandSize || lastOffset > bufferSize - commandSize) {
+            throw new IllegalArgumentException(
+                    "Indirect draw range exceeds buffer: lastOffset=" + lastOffset
+                            + ", commandSize=" + commandSize + ", bufferSize=" + bufferSize);
+        }
     }
 
     private static int mapPrimitiveType(int abstractType) {

@@ -3,6 +3,7 @@ package me.cortex.voxy.client.core.metal;
 import me.cortex.voxy.client.core.gpu.*;
 import me.cortex.voxy.common.Logger;
 
+import java.util.ArrayList;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static org.lwjgl.opengl.GL11C.GL_TEXTURE_2D;
@@ -36,6 +37,14 @@ public class MetalRenderBackend implements RenderBackend {
     private final long maxBufferLength;
     /** Lazily allocated MTLCommandBuffer for the current frame; 0 when no commands are queued. */
     private long activeCommandBuffer = 0;
+    /** Lazily-opened blit encoder on the active command buffer. */
+    private long activeBlitEncoder = 0;
+    /** Last render encoder handed to a caller, used to detect an open pass. */
+    private MetalRenderEncoder lastRenderEncoder;
+    /** Whether the active buffer contains stream copies not submitted yet. */
+    private boolean activeBufferHasBlits;
+    /** Fence signals delayed until an open render pass has closed. */
+    private final ArrayList<Long> pendingFenceSignals = new ArrayList<>();
 
     public MetalRenderBackend() {
         if (!MetalNative.load()) {
@@ -115,10 +124,22 @@ public class MetalRenderBackend implements RenderBackend {
     public IGpuFence createFence() {
         long targetValue = this.fenceCounter.getAndIncrement();
 
-        long cmdBuffer = MetalNative.mtlCommandQueueNewCommandBuffer(this.commandQueue);
-        MetalNative.mtlCommandBufferEncodeSignalEvent(cmdBuffer, this.sharedEvent, targetValue);
-        MetalNative.mtlCommandBufferCommit(cmdBuffer);
-        MetalNative.mtlRelease(cmdBuffer);
+        if (this.activeCommandBuffer == 0) {
+            MetalNative.mtlSharedEventSetSignaledValue(this.sharedEvent, targetValue);
+        } else if (this.callerPassOpen()) {
+            if (this.activeBufferHasBlits) {
+                this.pendingFenceSignals.add(targetValue);
+            } else {
+                long cmdBuffer = MetalNative.mtlCommandQueueNewCommandBuffer(this.commandQueue);
+                MetalNative.mtlCommandBufferEncodeSignalEvent(cmdBuffer, this.sharedEvent, targetValue);
+                MetalNative.mtlCommandBufferCommit(cmdBuffer);
+                MetalNative.mtlRelease(cmdBuffer);
+            }
+        } else {
+            this.endActiveBlitEncoder();
+            MetalNative.mtlCommandBufferEncodeSignalEvent(
+                    this.activeCommandBuffer, this.sharedEvent, targetValue);
+        }
 
         return new MetalFence(this.sharedEvent, targetValue);
     }
@@ -325,13 +346,94 @@ public class MetalRenderBackend implements RenderBackend {
 
     private void enqueueBufferCopy(long srcHandle, long dstHandle, long srcOffset, long dstOffset, long size) {
         if (size <= 0) return;
-        long cmdBuf = MetalNative.mtlCommandQueueNewCommandBuffer(this.commandQueue);
-        long blit = MetalNative.mtlCommandBufferNewBlitEncoder(cmdBuf);
-        MetalNative.mtlBlitEncoderCopyBuffer(blit, srcHandle, srcOffset, dstHandle, dstOffset, size);
-        MetalNative.mtlEncoderEndEncoding(blit);
-        MetalNative.mtlRelease(blit);
-        MetalNative.mtlCommandBufferCommit(cmdBuf);
-        MetalNative.mtlRelease(cmdBuf);
+        if (this.callerPassOpen()) {
+            long cmdBuf = MetalNative.mtlCommandQueueNewCommandBuffer(this.commandQueue);
+            long blit = MetalNative.mtlCommandBufferNewBlitEncoder(cmdBuf);
+            MetalNative.mtlBlitEncoderCopyBuffer(blit, srcHandle, srcOffset, dstHandle, dstOffset, size);
+            MetalNative.mtlEncoderEndEncoding(blit);
+            MetalNative.mtlRelease(blit);
+            MetalNative.mtlCommandBufferCommit(cmdBuf);
+            MetalNative.mtlRelease(cmdBuf);
+            return;
+        }
+
+        this.ensureActiveCommandBuffer();
+        if (this.activeBlitEncoder == 0) {
+            this.activeBlitEncoder = MetalNative.mtlCommandBufferNewBlitEncoder(this.activeCommandBuffer);
+            if (this.activeBlitEncoder == 0) {
+                throw new RuntimeException("mtlCommandBufferNewBlitEncoder returned NULL");
+            }
+        }
+        MetalNative.mtlBlitEncoderCopyBuffer(
+                this.activeBlitEncoder, srcHandle, srcOffset, dstHandle, dstOffset, size);
+        this.activeBufferHasBlits = true;
+    }
+
+    private void ensureActiveCommandBuffer() {
+        if (this.activeCommandBuffer == 0) {
+            this.activeCommandBuffer = MetalNative.mtlCommandQueueNewCommandBuffer(this.commandQueue);
+            if (this.activeCommandBuffer == 0) {
+                throw new RuntimeException("mtlCommandQueueNewCommandBuffer returned NULL");
+            }
+        }
+    }
+
+    private void endActiveBlitEncoder() {
+        if (this.activeBlitEncoder != 0) {
+            MetalNative.mtlEncoderEndEncoding(this.activeBlitEncoder);
+            MetalNative.mtlRelease(this.activeBlitEncoder);
+            this.activeBlitEncoder = 0;
+        }
+    }
+
+    /**
+     * Copy a tightly packed level-0 texture rectangle into a Metal buffer in
+     * the active command buffer.  Keeping the copy in the frame command
+     * buffer is important: the depth-export render pass which follows must
+     * observe the depth attachment written by the terrain pass without a CPU
+     * round-trip or a second queue.
+     */
+    public void copyTextureToBuffer(me.cortex.voxy.client.core.gpu.IGpuTexture src,
+                                    IGpuBuffer dst, int width, int height,
+                                    int bytesPerRow) {
+        if (!(dst instanceof MetalBuffer dstBuffer)) {
+            throw new IllegalArgumentException("copyTextureToBuffer requires a MetalBuffer destination");
+        }
+        if (this.callerPassOpen()) {
+            throw new IllegalStateException("copyTextureToBuffer while a render pass is open");
+        }
+        this.ensureActiveCommandBuffer();
+        if (this.activeBlitEncoder == 0) {
+            this.activeBlitEncoder = MetalNative.mtlCommandBufferNewBlitEncoder(this.activeCommandBuffer);
+            if (this.activeBlitEncoder == 0) {
+                throw new RuntimeException("mtlCommandBufferNewBlitEncoder returned NULL");
+            }
+        }
+        if (bytesPerRow < Math.multiplyExact(width, Float.BYTES) || (bytesPerRow & 255) != 0) {
+            throw new IllegalArgumentException("Metal texture copy row pitch must be 256-byte aligned");
+        }
+        MetalNative.mtlBlitEncoderCopyTextureToBuffer(
+                this.activeBlitEncoder,
+                MetalHandleMap.getHandle(src.id()), 0,
+                0, 0, width, height,
+                dstBuffer.getHandle(), 0,
+                bytesPerRow, Math.multiplyExact(bytesPerRow, height));
+        this.activeBufferHasBlits = true;
+    }
+
+    private boolean callerPassOpen() {
+        MetalRenderEncoder encoder = this.lastRenderEncoder;
+        if (encoder == null) return false;
+        if (encoder.handle() == 0) {
+            this.lastRenderEncoder = null;
+            return false;
+        }
+        return true;
+    }
+
+    /** Ensure Metal-backed stream fences can progress inside retry loops. */
+    public void flushForFenceProgress() {
+        if (!this.callerPassOpen()) this.submit();
     }
 
     // --- Metal-specific accessors ---
@@ -388,12 +490,8 @@ public class MetalRenderBackend implements RenderBackend {
                         d.clearDepth(), d.level());
             }
 
-            if (this.activeCommandBuffer == 0) {
-                this.activeCommandBuffer = MetalNative.mtlCommandQueueNewCommandBuffer(this.commandQueue);
-                if (this.activeCommandBuffer == 0) {
-                    throw new RuntimeException("mtlCommandQueueNewCommandBuffer returned NULL");
-                }
-            }
+            this.endActiveBlitEncoder();
+            this.ensureActiveCommandBuffer();
 
             encoder = MetalNative.mtlCommandBufferNewRenderEncoder(this.activeCommandBuffer, passDescHandle);
             if (encoder == 0) {
@@ -404,7 +502,9 @@ public class MetalRenderBackend implements RenderBackend {
             MetalNative.mtlRelease(passDescHandle);
         }
 
-        return new MetalRenderEncoder(encoder);
+        MetalRenderEncoder result = new MetalRenderEncoder(encoder);
+        this.lastRenderEncoder = result;
+        return result;
     }
 
     @Override
@@ -481,9 +581,12 @@ public class MetalRenderBackend implements RenderBackend {
             }
             MetalNative.mtlRenderPipelineDescriptorSetVertexFunction(pipelineDesc, vertexFn);
             MetalNative.mtlRenderPipelineDescriptorSetFragmentFunction(pipelineDesc, fragmentFn);
-            if (desc.colorAttachmentFormat != 0) {
-                int metalPixelFormat = MetalFormatUtil.glFormatToMetal(desc.colorAttachmentFormat);
-                MetalNative.mtlRenderPipelineDescriptorSetColorAttachmentFormat(pipelineDesc, 0, metalPixelFormat);
+            for (int i = 0; i < desc.colorAttachmentFormats.length; i++) {
+                int format = desc.colorAttachmentFormats[i];
+                if (format != 0) {
+                    MetalNative.mtlRenderPipelineDescriptorSetColorAttachmentFormat(
+                            pipelineDesc, i, MetalFormatUtil.glFormatToMetal(format));
+                }
             }
             // Blocker 1: enable ICB usage on every pipeline. The only Metal
             // features that conflict (vertex amplification, function constants
@@ -685,6 +788,7 @@ public class MetalRenderBackend implements RenderBackend {
     @Override
     public void submit() {
         if (this.activeCommandBuffer == 0) return;
+        this.finishActiveCommandBufferEncoding();
         MetalNative.mtlCommandBufferCommit(this.activeCommandBuffer);
         // Sync mode for M3: wait for completion so the smoke test can check status
         // before the buffer is released. M5+ will move to async + per-frame fences.
@@ -696,6 +800,18 @@ public class MetalRenderBackend implements RenderBackend {
             throw new RuntimeException("Metal command buffer ended with status=" + status
                     + " (expected " + MetalNative.MTLCommandBufferStatusCompleted + " = Completed)");
         }
+    }
+
+    private void finishActiveCommandBufferEncoding() {
+        this.endActiveBlitEncoder();
+        if (!this.pendingFenceSignals.isEmpty()) {
+            for (long value : this.pendingFenceSignals) {
+                MetalNative.mtlCommandBufferEncodeSignalEvent(
+                        this.activeCommandBuffer, this.sharedEvent, value);
+            }
+            this.pendingFenceSignals.clear();
+        }
+        this.activeBufferHasBlits = false;
     }
 
     @Override
@@ -802,12 +918,8 @@ public class MetalRenderBackend implements RenderBackend {
 
     @Override
     public ComputeEncoder beginComputePass() {
-        if (this.activeCommandBuffer == 0) {
-            this.activeCommandBuffer = MetalNative.mtlCommandQueueNewCommandBuffer(this.commandQueue);
-            if (this.activeCommandBuffer == 0) {
-                throw new RuntimeException("mtlCommandQueueNewCommandBuffer returned NULL");
-            }
-        }
+        this.endActiveBlitEncoder();
+        this.ensureActiveCommandBuffer();
         long encoder = MetalNative.mtlCommandBufferNewComputeEncoder(this.activeCommandBuffer);
         if (encoder == 0) {
             throw new RuntimeException("mtlCommandBufferNewComputeEncoder returned NULL");

@@ -69,6 +69,15 @@ public abstract class AbstractRenderPipeline extends TrackedObject {
 
     protected final boolean deferTranslucency;
 
+    /**
+     * Whether this pipeline wants Minecraft's environmental fog applied to
+     * the LOD layer. OpenGL applies it in the final blit; Metal applies the
+     * same equation in the terrain fragment shader.
+     */
+    public boolean useEnvFog() {
+        return false;
+    }
+
     private final int depthSampler;
 
     protected AbstractRenderPipeline(RenderProperties properties, AsyncNodeManager nodeManager, NodeCleaner nodeCleaner, HierarchicalOcclusionTraverser traversal, BooleanSupplier frexSupplier, boolean deferTranslucency) {
@@ -128,8 +137,25 @@ public abstract class AbstractRenderPipeline extends TrackedObject {
     private me.cortex.voxy.client.core.gpu.IGpuTexture metalDepthTex;
     private int metalDepthWidth;
     private int metalDepthHeight;
+    /** GL-shareable, RGB24-packed copy of {@link #metalDepthTex}. */
+    private me.cortex.voxy.client.core.interop.IOSurfaceBridge metalDepthBridge;
+    private me.cortex.voxy.client.core.interop.MetalDepthExport metalDepthExport;
+    private me.cortex.voxy.client.core.gpu.IGpuBuffer metalDepthReadBuffer;
+    private int metalDepthReadRowBytes;
     /** Animation counter for the placeholder Metal render — replaced by real Voxy output incrementally. */
     private int metalFrame;
+    /**
+     * True only when the most recently completed Metal command-generation
+     * pass produced at least one draw.  The IOSurface compositor must not
+     * cover Minecraft with the bridge while it contains only its clear
+     * colour (notably the black login fog during the first world frames).
+     */
+    private boolean metalFrameHasDrawableContent;
+    private long metalDiagComputeNanos;
+    private long metalDiagFirstSubmitNanos;
+    private long metalDiagRenderEncodeNanos;
+    private long metalDiagFinalSubmitNanos;
+    private int metalDiagFrameCount;
 
     public void runPipeline(Viewport<?> viewport, int sourceDepthTexture, int sourceColourTexture, int srcWidth, int srcHeight) {
         if (me.cortex.voxy.client.core.gpu.RenderBackendFactory.get().getType()
@@ -286,6 +312,18 @@ public abstract class AbstractRenderPipeline extends TrackedObject {
             this.metalDepthTex.free();
             this.metalDepthTex = null;
         }
+        if (this.metalDepthBridge != null) {
+            this.metalDepthBridge.close();
+            this.metalDepthBridge = null;
+        }
+        if (this.metalDepthExport != null) {
+            this.metalDepthExport.close();
+            this.metalDepthExport = null;
+        }
+        if (this.metalDepthReadBuffer != null) {
+            this.metalDepthReadBuffer.free();
+            this.metalDepthReadBuffer = null;
+        }
         super.free0();
     }
 
@@ -306,11 +344,16 @@ public abstract class AbstractRenderPipeline extends TrackedObject {
      * (HOT traversal + buildDrawCalls' 5 prepasses) runs in full.
      */
     private void runPipelineMetal(Viewport<?> viewport) {
+        // Fail closed for every new frame.  A return from any setup stage must
+        // leave vanilla rendering visible instead of reusing an old/empty
+        // IOSurface frame.
+        this.metalFrameHasDrawableContent = false;
         int fbw = viewport.width;
         int fbh = viewport.height;
         if (fbw <= 0 || fbh <= 0) return;
         var backend = me.cortex.voxy.client.core.gpu.RenderBackendFactory.get();
         if (!(backend instanceof me.cortex.voxy.client.core.metal.MetalRenderBackend mrb)) return;
+        long diagPhaseStart = DIAG_METAL ? System.nanoTime() : 0L;
 
         // 1) Allocate the IOSurface bridge sized to MC's framebuffer. The
         //    bridge is the cross-context handle: Metal renders into the
@@ -334,13 +377,27 @@ public abstract class AbstractRenderPipeline extends TrackedObject {
         viewport.hiZBuffer.ensureAllocated(viewport.width, viewport.height);
 
         // 2b) Lazy-allocate the Metal-side depth texture for our render pass.
-        //     D24S8 matches AbstractRenderPipeline.fb's GL format; the encoder
-        //     pass clears it to 1.0 (far plane) each frame.
+        //     Depth32Float matches the format the Metal graphics pipelines
+        //     declare (MTLPixelFormatDepth32Float); the previous D24S8 mapped
+        //     to Depth32Float_Stencil8 and mismatched the pipeline, which
+        //     makes Metal discard depth-tested draws. Stencil is unused on
+        //     the Metal path, so nothing is lost.
         if (this.metalDepthTex == null || this.metalDepthWidth != fbw || this.metalDepthHeight != fbh) {
             if (this.metalDepthTex != null) this.metalDepthTex.free();
+            if (this.metalDepthBridge != null) this.metalDepthBridge.close();
+            if (this.metalDepthReadBuffer != null) this.metalDepthReadBuffer.free();
             this.metalDepthTex = backend.createTexture()
-                    .store(org.lwjgl.opengl.GL30C.GL_DEPTH24_STENCIL8, 1, fbw, fbh)
+                    .store(org.lwjgl.opengl.GL30C.GL_DEPTH_COMPONENT32F, 1, fbw, fbh)
                     .name("VoxyMetalDepth");
+            this.metalDepthBridge = me.cortex.voxy.client.core.interop.IOSurfaceBridge.create(
+                    mrb.device(), fbw, fbh,
+                    me.cortex.voxy.client.core.interop.IOSurfaceBridge.IOSurfaceFormat.BGRA8);
+            this.metalDepthReadRowBytes = ((Math.multiplyExact(fbw, Float.BYTES) + 255) / 256) * 256;
+            this.metalDepthReadBuffer = backend.createBuffer((long) this.metalDepthReadRowBytes * fbh)
+                    .name("VoxyMetalDepthReadback");
+            if (this.metalDepthExport == null) {
+                this.metalDepthExport = new me.cortex.voxy.client.core.interop.MetalDepthExport();
+            }
             this.metalDepthWidth = fbw;
             this.metalDepthHeight = fbh;
         }
@@ -363,6 +420,22 @@ public abstract class AbstractRenderPipeline extends TrackedObject {
         AbstractSectionRenderer rs = (AbstractSectionRenderer) this.sectionRenderer;
         rs.buildDrawCalls(viewport);
 
+        long diagComputeEnd = DIAG_METAL ? System.nanoTime() : 0L;
+
+        // The Metal indexed-indirect workaround reads baseInstance from the
+        // shared command buffer on the CPU. Finish the compute command buffer
+        // first so it never observes stale draw commands from the prior frame.
+        backend.submit();
+        long diagFirstSubmitEnd = DIAG_METAL ? System.nanoTime() : 0L;
+
+        // drawCountCallBuffer is shared on Apple Silicon and submit() waits
+        // for command-buffer completion.  Reading it here therefore tells the
+        // GL compositor whether this exact IOSurface frame has real Voxy
+        // geometry.  Delaying the very first CGLTexImageIOSurface2D bind until
+        // this becomes true also avoids pinning Apple's GL texture cache to
+        // the bridge's pre-render zero contents.
+        this.metalFrameHasDrawableContent = hasMetalDrawCommands(viewport);
+
         // 5) Render pass against bridge color + Voxy-owned depth. Clears both
         //    each frame (no MC-depth import on Metal yet, so we render every
         //    LOD chunk against a fresh depth buffer — they self-occlude but
@@ -371,9 +444,28 @@ public abstract class AbstractRenderPipeline extends TrackedObject {
         //    the actual LOD draws via the RenderEncoder API. The bridge clear
         //    color is kept dark (near-black) so any rendered LOD geometry is
         //    visible against it; if no geometry shows, the strip stays dark.
-        var pass = me.cortex.voxy.client.core.gpu.RenderPassDesc.builder(fbw, fbh)
-                .clearColor(this.metalBridge.asGpuTexture(), 0.02f, 0.02f, 0.04f, 1.0f)
-                .clearDepth(this.metalDepthTex, 1.0f)
+        // The bridge is an overlay, not a replacement for Minecraft's colour
+        // target. Pixels without Voxy geometry must therefore stay transparent.
+        // Clearing to the environment-fog colour with alpha=1 made every hole
+        // in the LOD image an opaque pale patch; as Sodium chunks appeared the
+        // patches moved across the terrain as the very visible "white wave".
+        // Environmental fog is applied during the final depth-aware composite
+        // on the GL path; until that stage is shared with Metal, transparent
+        // black is the only correct neutral clear value.
+        float clearR = 0.0f;
+        float clearG = 0.0f;
+        float clearB = 0.0f;
+        var passBuilder = me.cortex.voxy.client.core.gpu.RenderPassDesc.builder(fbw, fbh)
+                .clearColor(this.metalBridge.asGpuTexture(), clearR, clearG, clearB, 0.0f);
+        if (METAL_DEPTH_MRT) {
+            passBuilder.clearColor(this.metalDepthBridge.asGpuTexture(), 0.0f, 0.0f, 0.0f, 0.0f);
+        }
+        var pass = passBuilder
+                // Match RenderProperties (reverse-Z clears to 0.0, classic to
+                // 1.0) so the baked depth compare in the Metal pipelines has
+                // the correct far value. Hardcoding 1.0 inverts occlusion
+                // under reverse-Z.
+                .clearDepth(this.metalDepthTex, this.properties.clearDepth())
                 .build();
         try (var enc = backend.beginRenderPass(pass)) {
             enc.setViewport(0, 0, fbw, fbh, 0.0f, 1.0f);
@@ -393,13 +485,131 @@ public abstract class AbstractRenderPipeline extends TrackedObject {
                 }
             }
         }
+
+        // Preserve terrain depth for the GL compositor.  Read D32 directly in
+        // Metal so Retina frames do not copy tens of megabytes into a buffer
+        // every frame.  Keep the proven buffered route as a compatibility
+        // fallback if a future Metal runtime rejects depth2d reads.
+        if (!METAL_DEPTH_MRT) {
+            if (!this.metalDepthExport.renderDirect(backend, this.metalDepthTex,
+                    this.metalDepthBridge.asGpuTexture(), fbw, fbh)) {
+                mrb.copyTextureToBuffer(this.metalDepthTex, this.metalDepthReadBuffer,
+                        fbw, fbh, this.metalDepthReadRowBytes);
+                this.metalDepthExport.renderBuffered(backend, this.metalDepthReadBuffer,
+                        this.metalDepthBridge.asGpuTexture(), fbw, fbh, this.metalDepthReadRowBytes);
+            }
+        }
+        long diagRenderEncodeEnd = DIAG_METAL ? System.nanoTime() : 0L;
         backend.submit();
+        long diagFinalSubmitEnd = DIAG_METAL ? System.nanoTime() : 0L;
         this.metalFrame++;
+        if (DIAG_METAL) {
+            this.metalDiagComputeNanos += diagComputeEnd - diagPhaseStart;
+            this.metalDiagFirstSubmitNanos += diagFirstSubmitEnd - diagComputeEnd;
+            this.metalDiagRenderEncodeNanos += diagRenderEncodeEnd - diagFirstSubmitEnd;
+            this.metalDiagFinalSubmitNanos += diagFinalSubmitEnd - diagRenderEncodeEnd;
+            this.metalDiagFrameCount++;
+            if (this.metalDiagFrameCount >= 120) {
+                double scale = 1.0 / (this.metalDiagFrameCount * 1_000_000.0);
+                me.cortex.voxy.common.Logger.info(String.format(java.util.Locale.ROOT,
+                        "Voxy Metal CPU phases avg ms: compute+encode=%.3f submit1=%.3f render+exportEncode=%.3f submit2=%.3f frames=%d",
+                        this.metalDiagComputeNanos * scale,
+                        this.metalDiagFirstSubmitNanos * scale,
+                        this.metalDiagRenderEncodeNanos * scale,
+                        this.metalDiagFinalSubmitNanos * scale,
+                        this.metalDiagFrameCount));
+                this.metalDiagComputeNanos = 0L;
+                this.metalDiagFirstSubmitNanos = 0L;
+                this.metalDiagRenderEncodeNanos = 0L;
+                this.metalDiagFinalSubmitNanos = 0L;
+                this.metalDiagFrameCount = 0;
+            }
+        }
+        if (DIAG_METAL && (this.metalFrame % 600) == 1) {
+            this.logMetalDiag(viewport, rs, fbw, fbh, clearR, clearG, clearB);
+        }
+    }
+
+    private static boolean hasMetalDrawCommands(Viewport<?> viewport) {
+        if (!(viewport instanceof me.cortex.voxy.client.core.rendering.section.backend.mdic.MDICViewport mv)
+                || !(mv.drawCountCallBuffer instanceof me.cortex.voxy.client.core.metal.MetalBuffer buffer)) {
+            return false;
+        }
+        long address = buffer.getContentsPtr();
+        if (address == 0) return false;
+
+        int opaque = org.lwjgl.system.MemoryUtil.memGetInt(address + 12L);
+        int translucent = org.lwjgl.system.MemoryUtil.memGetInt(address + 16L);
+        int temporal = org.lwjgl.system.MemoryUtil.memGetInt(address + 20L);
+        return opaque > 0 || translucent > 0 || temporal > 0;
+    }
+
+    /** Temporary Metal-path diagnostics, gated by -Dvoxy.metal.diag=true. */
+    private static final boolean DIAG_METAL =
+            Boolean.parseBoolean(System.getProperty("voxy.metal.diag", "false"))
+                    || "1".equals(System.getenv("VOXY_METAL_DIAG"));
+    private static final boolean METAL_DEPTH_MRT =
+            !"0".equals(System.getenv("VOXY_METAL_DEPTH_MRT"));
+
+    private void logMetalDiag(Viewport<?> viewport,
+                              AbstractSectionRenderer<?, ?> rs,
+                              int fbw, int fbh,
+                              float clearR, float clearG, float clearB) {
+        try {
+            var backend = me.cortex.voxy.client.core.gpu.RenderBackendFactory.get();
+            int sections = -1;
+            try {
+                sections = rs.getGeometryManager().getSectionCount();
+            } catch (Throwable ignored) {
+            }
+            String counts = "n/a";
+            if (viewport instanceof me.cortex.voxy.client.core.rendering.section.backend.mdic.MDICViewport mv
+                    && mv.drawCountCallBuffer instanceof me.cortex.voxy.client.core.metal.MetalBuffer mb
+                    && mb.getContentsPtr() != 0) {
+                long base = mb.getContentsPtr();
+                counts = "opaque=" + org.lwjgl.system.MemoryUtil.memGetInt(base + 12)
+                        + " translucent=" + org.lwjgl.system.MemoryUtil.memGetInt(base + 16)
+                        + " temporal=" + org.lwjgl.system.MemoryUtil.memGetInt(base + 20);
+            }
+            String pixel = "n/a";
+            if (backend instanceof me.cortex.voxy.client.core.metal.MetalRenderBackend mrb
+                    && this.metalBridge != null) {
+                try {
+                    byte[] px = mrb.readPixelsRGBA8(this.metalBridge.asGpuTexture(),
+                            Math.max(fbw / 2, 0), Math.max(fbh / 2, 0), 1, 1);
+                    pixel = "rgba=(" + (px[0] & 0xFF) + "," + (px[1] & 0xFF)
+                            + "," + (px[2] & 0xFF) + "," + (px[3] & 0xFF) + ")"
+                            + " clear~=(" + Math.round(clearR * 255) + ","
+                            + Math.round(clearG * 255) + "," + Math.round(clearB * 255) + ")";
+                } catch (Throwable t) {
+                    pixel = "readback-failed: " + t.getMessage();
+                }
+            }
+            me.cortex.voxy.common.Logger.info("Voxy Metal diag frame=" + this.metalFrame
+                    + " viewport=" + fbw + "x" + fbh
+                    + " bridge=" + (this.metalBridge == null ? "null"
+                            : this.metalBridge.width() + "x" + this.metalBridge.height())
+                    + " sections=" + sections + " counts[" + counts + "]"
+                    + " centerPixel " + pixel
+                    + " renderer=" + (rs == null ? "null" : rs.getClass().getSimpleName()));
+        } catch (Throwable t) {
+            me.cortex.voxy.common.Logger.warn("Voxy Metal diag failed", t);
+        }
     }
 
     /** Accessor for the compositing mixin so it can grab the bridge's GL texture name. */
     public me.cortex.voxy.client.core.interop.IOSurfaceBridge metalBridge() {
         return this.metalBridge;
+    }
+
+    /** RGB24-packed Metal terrain depth, shared with the GL compositor. */
+    public me.cortex.voxy.client.core.interop.IOSurfaceBridge metalDepthBridge() {
+        return this.metalDepthBridge;
+    }
+
+    /** Whether the bridge contains drawable output from the latest Metal frame. */
+    public boolean metalFrameHasDrawableContent() {
+        return this.metalFrameHasDrawableContent;
     }
 
     public void addDebug(List<String> debug) {

@@ -9,6 +9,7 @@
 // an encoder so the load-action clear actually executes.
 
 #include "voxy_metal.h"
+#include <cstring>
 
 extern "C" JNIEXPORT void JNICALL
 Java_me_cortex_voxy_client_core_metal_MetalNative_mtlRenderPassSetColorClearColor(
@@ -141,6 +142,94 @@ Java_me_cortex_voxy_client_core_metal_MetalNative_mtlRenderEncoderDrawIndexedPri
                          instanceCount:(NSUInteger)instanceCount
                             baseVertex:(NSInteger)baseVertex
                           baseInstance:(NSUInteger)baseInstance];
+    }
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_me_cortex_voxy_client_core_metal_MetalNative_mtlRenderEncoderDrawIndexedPrimitivesBatch(
+        JNIEnv *, jclass, jlong encoderHandle, jint primitiveType, jint indexType,
+        jlong indexBufferHandle, jlong indexBufferBaseOffset,
+        jlong indirectBufferHandle, jlong indirectOffset,
+        jint drawCount, jint stride) {
+    @autoreleasepool {
+        constexpr uint64_t commandSize = 20;
+        constexpr NSUInteger perDrawBinding = 6;
+
+        if (encoderHandle == 0 || indexBufferHandle == 0 || indirectBufferHandle == 0 ||
+                indexBufferBaseOffset < 0 || indirectOffset < 0 || drawCount < 0 ||
+                (indexType != (jint)MTLIndexTypeUInt16 && indexType != (jint)MTLIndexTypeUInt32) ||
+                (drawCount > 0 && stride < (jint)commandSize)) {
+            return JNI_FALSE;
+        }
+        if (drawCount == 0) return JNI_TRUE;
+
+        id<MTLRenderCommandEncoder> encoder =
+                voxy_handle_cast<id<MTLRenderCommandEncoder>>(encoderHandle);
+        id<MTLBuffer> indexBuffer = voxy_handle_cast<id<MTLBuffer>>(indexBufferHandle);
+        id<MTLBuffer> indirectBuffer = voxy_handle_cast<id<MTLBuffer>>(indirectBufferHandle);
+        const uint8_t *commands = static_cast<const uint8_t *>(indirectBuffer.contents);
+        if (commands == nullptr) return JNI_FALSE;
+
+        // Validate the complete command range before encoding the first draw so
+        // a malformed call cannot leave a partially encoded render pass.
+        const uint64_t firstOffset = static_cast<uint64_t>(indirectOffset);
+        const uint64_t commandStride = static_cast<uint64_t>(stride);
+        const uint64_t remainingCommands = static_cast<uint64_t>(drawCount - 1);
+        if (remainingCommands != 0 &&
+                commandStride > (UINT64_MAX - firstOffset) / remainingCommands) {
+            return JNI_FALSE;
+        }
+        const uint64_t lastOffset = firstOffset + remainingCommands * commandStride;
+        if (lastOffset > UINT64_MAX - commandSize ||
+                lastOffset + commandSize > static_cast<uint64_t>(indirectBuffer.length)) {
+            return JNI_FALSE;
+        }
+
+        const NSUInteger indexBytes =
+                indexType == (jint)MTLIndexTypeUInt16 ? 2u : 4u;
+        const uint64_t indexBufferLength = static_cast<uint64_t>(indexBuffer.length);
+        const uint64_t baseIndexOffset = static_cast<uint64_t>(indexBufferBaseOffset);
+        for (jint i = 0; i < drawCount; ++i) {
+            const uint8_t *record = commands + firstOffset + static_cast<uint64_t>(i) * commandStride;
+            uint32_t fields[5];
+            std::memcpy(fields, record, sizeof(fields));
+            if (fields[0] == 0 || fields[1] == 0) continue;
+
+            const uint64_t commandIndexOffset = static_cast<uint64_t>(fields[2]) * indexBytes;
+            const uint64_t commandIndexLength = static_cast<uint64_t>(fields[0]) * indexBytes;
+            if (commandIndexOffset > UINT64_MAX - baseIndexOffset ||
+                    commandIndexLength > UINT64_MAX - (baseIndexOffset + commandIndexOffset) ||
+                    baseIndexOffset + commandIndexOffset + commandIndexLength > indexBufferLength) {
+                return JNI_FALSE;
+            }
+        }
+
+        for (jint i = 0; i < drawCount; ++i) {
+            const uint8_t *record = commands + firstOffset + static_cast<uint64_t>(i) * commandStride;
+            uint32_t fields[5];
+            std::memcpy(fields, record, sizeof(fields));
+
+            const uint32_t indexCount = fields[0];
+            const uint32_t instanceCount = fields[1];
+            const uint32_t firstIndex = fields[2];
+            int32_t baseVertex;
+            std::memcpy(&baseVertex, &fields[3], sizeof(baseVertex));
+            const uint32_t baseInstance = fields[4];
+            if (indexCount == 0 || instanceCount == 0) continue;
+
+            const uint32_t perDraw[4] = {baseInstance, 0, 0, 0};
+            [encoder setVertexBytes:perDraw length:sizeof(perDraw) atIndex:perDrawBinding];
+            [encoder drawIndexedPrimitives:(MTLPrimitiveType)primitiveType
+                                indexCount:(NSUInteger)indexCount
+                                 indexType:(MTLIndexType)indexType
+                               indexBuffer:indexBuffer
+                         indexBufferOffset:(NSUInteger)indexBufferBaseOffset +
+                                           (NSUInteger)firstIndex * indexBytes
+                             instanceCount:(NSUInteger)instanceCount
+                                baseVertex:(NSInteger)baseVertex
+                              baseInstance:(NSUInteger)baseInstance];
+        }
+        return JNI_TRUE;
     }
 }
 

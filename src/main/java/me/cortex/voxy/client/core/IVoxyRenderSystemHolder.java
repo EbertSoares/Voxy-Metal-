@@ -11,6 +11,7 @@ public interface IVoxyRenderSystemHolder {
     void voxy$setWorld(Level level);
 
     static VoxyRenderSystem getNullable() {
+        if ("1".equals(System.getenv("VOXY_HIDE_RENDERER_FROM_MIXINS"))) return null;
         var lr = getNullableHolder();
         if (lr == null) return null;
         return lr.voxy$getRenderSystem();

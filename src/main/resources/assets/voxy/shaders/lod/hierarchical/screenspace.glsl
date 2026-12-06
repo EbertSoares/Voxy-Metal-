@@ -186,6 +186,10 @@ bool isCulledByHiz() {
     #else
     depthTestAgainst = _minBB.z;
     #endif
+    // Metal has no imported Minecraft depth pyramid yet. Its Hi-Z texture is
+    // deliberately zero-initialised; zero means "no occlusion information",
+    // not "everything is hidden".
+    if (pointSample <= 0.0f) return false;
     return DEPTH_SCALAR_COMPARE_EQUAL(pointSample,depthTestAgainst);
 }
 
@@ -195,4 +199,3 @@ bool isCulledByHiz() {
 bool shouldDecend() {
     return _screenSize > minSSS;
 }
-

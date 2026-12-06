@@ -32,6 +32,18 @@ layout(location = 0) out flat uvec4 interData;
 #ifndef USE_NV_BARRY
 layout(location = 1) out vec2 uv;
 #endif
+#if defined(VOXY_LOD_DIST_MIP) || defined(USE_ENV_FOG)
+layout(location = 2) out float voxyLodDistance;
+#endif
+
+// Apple's indirect indexed draw path does not reliably forward the
+// DrawElementsIndirectCommand.baseInstance field to [[base_instance]].
+// The Metal encoder therefore pushes that uint explicitly at binding 6.
+#ifdef VOXY_METAL_BI_FIX
+layout(binding = 6, std140) uniform VoxyMetalPerDrawUBO {
+    uint voxyMetalDrawIndex;
+};
+#endif
 
 #ifdef USE_NV_JANK
 #ifdef GL_NV_gpu_shader5
@@ -54,7 +66,12 @@ void main() {
     taaOffset = taaShift();
 
     QuadData quad;
-    uvec2 pos = positionBuffer[gl_BaseInstance];
+    #ifdef VOXY_METAL_BI_FIX
+    uint drawPositionIndex = voxyMetalDrawIndex;
+    #else
+    uint drawPositionIndex = uint(gl_BaseInstance);
+    #endif
+    uvec2 pos = positionBuffer[drawPositionIndex];
     setupQuad(quad, quadData[uint(gl_VertexID)>>2], pos, (gl_VertexID&3) == 1);
 
     uint cornerId = gl_VertexID&3;
@@ -74,6 +91,10 @@ void main() {
 
     //Note: other data is automatically discarded as it is undefiend and has not been generated
     interData = quad.attributeData;
+
+    #if defined(VOXY_LOD_DIST_MIP) || defined(USE_ENV_FOG)
+    voxyLodDistance = length(getQuadCornerPoint(quad, cornerId) - cameraSubPos);
+    #endif
 
 
     #ifdef DEBUG_RENDER

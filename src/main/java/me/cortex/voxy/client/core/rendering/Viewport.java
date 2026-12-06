@@ -1,7 +1,10 @@
 package me.cortex.voxy.client.core.rendering;
 
 import me.cortex.voxy.client.core.RenderProperties;
+import me.cortex.voxy.client.core.gpu.BackendType;
 import me.cortex.voxy.client.core.gpu.IGpuBuffer;
+import me.cortex.voxy.client.core.gpu.IGpuTexture;
+import me.cortex.voxy.client.core.gpu.RenderBackendFactory;
 import me.cortex.voxy.client.core.rendering.util.DepthFramebuffer;
 import me.cortex.voxy.client.core.rendering.util.HiZBuffer;
 import net.caffeinemc.mods.sodium.client.util.FogParameters;
@@ -14,6 +17,7 @@ public abstract class Viewport <A extends Viewport<A>> {
     //public final HiZBuffer2 hiZBuffer = new HiZBuffer2();
     public final HiZBuffer hiZBuffer;
     public final DepthFramebuffer depthBoundingBuffer = new DepthFramebuffer();
+    private IGpuTexture metalBoundMask;
 
     private static final Field planesField;
     static {
@@ -54,7 +58,10 @@ public abstract class Viewport <A extends Viewport<A>> {
         this.frustumPlanes = planes;
 
         this.properties = properties;
-        this.hiZBuffer = new HiZBuffer(properties);
+        this.hiZBuffer = new HiZBuffer(properties,
+                RenderBackendFactory.get().getType() != BackendType.OPENGL
+                        ? org.lwjgl.opengl.GL30C.GL_DEPTH_COMPONENT32F
+                        : org.lwjgl.opengl.GL30C.GL_DEPTH24_STENCIL8);
     }
 
     public final void delete() {
@@ -64,6 +71,22 @@ public abstract class Viewport <A extends Viewport<A>> {
     protected void delete0() {
         this.hiZBuffer.free();
         this.depthBoundingBuffer.free();
+        if (this.metalBoundMask != null) this.metalBoundMask.free();
+    }
+
+    /** Ensure the Metal chunk-bound mask is a regular sampleable R32F texture. */
+    public void ensureMetalBoundMask() {
+        if (this.metalBoundMask != null
+                && this.metalBoundMask.getWidth() == this.width
+                && this.metalBoundMask.getHeight() == this.height) return;
+        if (this.metalBoundMask != null) this.metalBoundMask.free();
+        this.metalBoundMask = RenderBackendFactory.get().createTexture()
+                .store(org.lwjgl.opengl.GL30C.GL_R32F, 1, this.width, this.height)
+                .name("VoxyMetalBoundMask");
+    }
+
+    public IGpuTexture metalBoundMask() {
+        return this.metalBoundMask;
     }
 
     public A setVanillaProjection(Matrix4fc projection) {
@@ -122,6 +145,11 @@ public abstract class Viewport <A extends Viewport<A>> {
         }
 
         return (A) this;
+    }
+
+    /** Depth value used to clear an empty Minecraft/Voxy frame. */
+    public final float clearDepth() {
+        return this.properties.clearDepth();
     }
 
     public abstract IGpuBuffer getRenderList();

@@ -75,6 +75,15 @@ public final class ShaderCompilerSmokeTest {
                 new ShaderCase("lod/gl46/quads.frag", RuntimeShaderCompiler.Stage.FRAGMENT,
                         Map.of("VOXY_NO_DEPTH_BOUND", ""),
                         "lod/gl46/quads.frag (Metal — real atlas, no depth bound)"),
+                new ShaderCase("lod/gl46/quads.frag", RuntimeShaderCompiler.Stage.FRAGMENT,
+                        Map.of(
+                                "VOXY_LOD_DIST_MIP", "",
+                                "VOXY_LOD_SLOPE_MIP", "",
+                                "VOXY_ATLAS_MAX_LOD", "3.0",
+                                "VOXY_LOD_DIST_MIP_BIAS", "0.0",
+                                "VOXY_FORCE_OPAQUE_ALPHA", "",
+                                "VOXY_METAL_DEPTH_MRT", ""),
+                        "lod/gl46/quads.frag (Metal — distance+slope mip and depth MRT)"),
                 // M9 — MDIC's compute pipelines (cmdgen already covered above).
                 new ShaderCase("util/prefixsum/simple.comp", RuntimeShaderCompiler.Stage.COMPUTE,
                         Map.of("IO_BUFFER", "0"),

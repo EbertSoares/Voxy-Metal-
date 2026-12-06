@@ -196,14 +196,24 @@ public class NodeManager {
             //For a request
             if ((nodeId&REQUEST_TYPE_MSK)==REQUEST_TYPE_SINGLE) {
                 var request = this.singleRequests.get(nodeId&NODE_ID_MSK);
+
+                // A top-level section may be requested before Minecraft has
+                // streamed any of its children. Keep that request pending;
+                // finalising an EMPTY mesh here makes traversal permanently
+                // skip the node even after real chunk data arrives.
+                if (sectionResult.isEmpty() && sectionResult.childExistence == 0
+                        && this.topLevelNodes.contains(pos)) {
+                    sectionResult.free();
+                    return;
+                }
+
                 request.setMesh(this.uploadReplaceSection(request.getMesh(), sectionResult));
 
                 //sectionResult has a cheeky childExistence field that we can use to set the request too, this is just
                 // because processChildChange is only ever invoked when child existence changes, so we still need to
-                // populate the request somehow, it will only set it if it hasnt been set before
-                if (!request.hasChildExistenceSet()) {
-                    request.setChildExistence(sectionResult.childExistence);
-                }
+                // populate the request somehow. Always refresh it: a later real
+                // result must be able to replace an earlier zero child mask.
+                request.setChildExistence(sectionResult.childExistence);
 
                 if (request.isSatisfied()) {
                     this.singleRequests.release(nodeId&NODE_ID_MSK);

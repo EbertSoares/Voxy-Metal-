@@ -47,6 +47,23 @@ public final class StreamedBoundStore implements IBoundStore {
         }
     }
 
+    /**
+     * Returns a stable CPU snapshot of the Sodium sections collected for the
+     * current frame.  The Metal renderer cannot consume the OpenGL-only depth
+     * bounds texture, so the cross-API compositor uses this same list to
+     * rasterize the chunk-volume mask in Minecraft's GL context.
+     */
+    public long[] snapshotPositions() {
+        int sectionCount = this.count >> 1;
+        long[] result = new long[sectionCount];
+        for (int i = 0; i < sectionCount; i++) {
+            long low = Integer.toUnsignedLong(this.visibleSections[i * 2]);
+            long high = Integer.toUnsignedLong(this.visibleSections[i * 2 + 1]);
+            result[i] = low | (high << 32);
+        }
+        return result;
+    }
+
     public void free() {
         this.chunkPosBuffer.free();
     }

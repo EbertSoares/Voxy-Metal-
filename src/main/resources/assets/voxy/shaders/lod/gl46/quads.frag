@@ -24,6 +24,9 @@ layout(location = 0) in flat uvec4 interData;
 #ifndef USE_NV_BARRY
 layout(location = 1) in vec2 uv;
 #endif
+#if defined(VOXY_LOD_DIST_MIP) || defined(USE_ENV_FOG)
+layout(location = 2) in float voxyLodDistance;
+#endif
 
 #ifdef DEBUG_RENDER
 layout(location = 7) in flat uint quadDebug;
@@ -32,6 +35,9 @@ layout(location = 7) in flat uint quadDebug;
 
 #ifndef PATCHED_SHADER
 layout(location = 0) out vec4 outColour;
+#ifdef VOXY_METAL_DEPTH_MRT
+layout(location = 1) out vec4 voxyPackedDepth;
+#endif
 #else
 
 //Bind the model buffer and import the model system as we need it
@@ -72,6 +78,32 @@ uint getModelId() {
     return interData.x>>16;
 }
 
+#ifdef VOXY_LOD_DIST_MIP
+float getAnalyticAtlasLod() {
+    if (voxyLodParams.x <= 0.0) return 0.0;
+    float texelWorld = float(1u << ((interData.w >> 16) & 7u)) * (1.0/16.0);
+    float pixelWorld = voxyLodDistance * voxyLodParams.x;
+    return clamp(log2(max(pixelWorld, 1e-6) / texelWorld)
+            + VOXY_LOD_DIST_MIP_BIAS, 0.0, VOXY_ATLAS_MAX_LOD);
+}
+
+#ifdef VOXY_LOD_SLOPE_MIP
+float getSlopeAwareAtlasLod(vec2 localUv) {
+    float analytic = getAnalyticAtlasLod();
+    // Measure the atlas footprint in source texels, as the original GL
+    // textureGrad path did. Distance alone underestimates minification for
+    // terrain viewed at a grazing angle. Derivatives on tiny Metal quads can
+    // be noisy, so they may only increase the stable analytic result by one
+    // mip level; this prevents the old collapse to the smallest atlas mip.
+    vec2 atlasUv = localUv * vec2(textureSize(blockModelAtlas, 0));
+    float footprint = max(length(dFdx(atlasUv)), length(dFdy(atlasUv)));
+    float derivativeLod = log2(max(footprint, 1e-6));
+    return clamp(max(analytic, min(derivativeLod, analytic + 1.0)),
+            0.0, VOXY_ATLAS_MAX_LOD);
+}
+#endif
+#endif
+
 vec2 getBaseUV() {
     uint face = getFace();
     uint modelId = interData.x>>16;
@@ -100,15 +132,24 @@ vec4 computeColour(vec2 texturePos, vec4 colour) {
     //Conditional tinting, TODO: FIXME: this is better but still not great, try encode data into the top bit of alpha so its per pixel
 
     uint tintingFunction = tintingState();
-    bool doTint = tintingFunction==2;//Always tint if function == 2
+    float tintAmount = tintingFunction==2 ? 1.0 : 0.0;//Always tint if function == 2
     if (tintingFunction == 1) {//partial tint
         vec4 tintTest = textureLod(blockModelAtlas, texturePos, 0);
         if (abs(tintTest.r-tintTest.g) < 0.02f && abs(tintTest.g-tintTest.b) < 0.02f) {
-            doTint = true;
+            tintAmount = 1.0;
         }
+        #ifdef VOXY_LOD_DIST_MIP
+        // A minified atlas texel averages tinted grass/foliage pixels with
+        // untinted dirt/branches, while the legacy decision above examines
+        // one arbitrary mip-0 texel. That makes distant hills alternate
+        // between white and green bands. Preserve exact per-texel behaviour
+        // at mip 0, then smoothly converge to a stable face tint as several
+        // source texels contribute to each screen pixel.
+        tintAmount = max(tintAmount, smoothstep(0.25, 1.25, getAnalyticAtlasLod()));
+        #endif
     }
-    if (doTint) {
-        colour *= uint2vec4RGBA(interData.z).yzwx;
+    if (tintAmount > 0.0) {
+        colour *= mix(vec4(1.0), uint2vec4RGBA(interData.z).yzwx, tintAmount);
     }
     return (colour * uint2vec4RGBA(interData.y)) + vec4(0,0,0,float(interData.w&0xFFu)/255);
 }
@@ -186,10 +227,29 @@ void main() {
 //This is deprecated, TODO: remove the non mip code path
     //if (useMipmaps())
     {
+#ifdef VOXY_LOD_DIST_MIP
+        // Derivatives are noisy for one/two-pixel LOD faces, while forcing
+        // mip 0 produces high-frequency moire. Estimate the projected texel
+        // footprint analytically. One source texel spans lodScale/16 blocks;
+        // one screen pixel spans distance*projectionScale blocks.
+        #ifdef VOXY_LOD_SLOPE_MIP
+        float atlasLod = getSlopeAwareAtlasLod(
+                uv * (1.0/(vec2(3.0,2.0)*256.0)));
+        #else
+        float atlasLod = getAnalyticAtlasLod();
+        #endif
+        colour = textureLod(blockModelAtlas, texPos, atlasLod);
+#elif defined(VOXY_LOD_FIXED_MIP)
+        // Derivatives on one/two-pixel LOD faces are not a reliable mip
+        // signal on Metal.  Sampling mip 0 preserves the block texture instead
+        // of collapsing the face to the average colour of the smallest mip.
+        colour = textureLod(blockModelAtlas, texPos, 0.0);
+#else
         vec2 uvSmol = uv*(1.0/(vec2(3.0,2.0)*256.0));
         vec2 dx = dFdx(uvSmol);//vec2(lDx, dDx);
         vec2 dy = dFdy(uvSmol);//vec2(lDy, dDy);
         colour = textureGrad(blockModelAtlas, texPos, dx, dy);
+#endif
     }// else {
     //    colour = textureLod(blockModelAtlas, texPos, 0);
     //}
@@ -214,8 +274,15 @@ void main() {
 #ifndef VOXY_NO_DEPTH_BOUND
     //Check the minimum bounding texture and ensure we are greater than it
     if (DEPTH_SCALAR_COMPARE(gl_FragCoord.z, texelFetch(depthTex, ivec2(gl_FragCoord.xy), 0).r)) {
+        #ifdef VOXY_BOUND_DEBUG
+        // Diagnostic only: make the Metal chunk-volume mask visible without
+        // changing its comparison. Normal builds do not define this symbol.
+        outColour = vec4(1.0, 0.0, 0.0, 1.0);
+        return;
+        #else
         discard;
         return;
+        #endif
     }
 #endif
 
@@ -244,14 +311,90 @@ void main() {
     #endif
 
     #ifndef PATCHED_SHADER
-#ifdef VOXY_NO_ATLAS
+#ifdef VOXY_DEBUG_TINT
+    // Diagnostic: black means this face carries no conditional biome tint;
+    // tinted grass/foliage should show the exact RGB payload transported in
+    // ModelColourBuffer -> interData.z, independently of atlas and lighting.
+    outColour = vec4(uint2vec4RGBA(interData.z).yzw, 1.0);
+#elif defined(VOXY_DEBUG_ATLAS)
+    outColour = vec4(colour.rgb, 1.0);
+#elif defined(VOXY_DEBUG_MIP)
+    float debugMip = getAnalyticAtlasLod() / max(VOXY_ATLAS_MAX_LOD, 1.0);
+    outColour = vec4(debugMip, debugMip, debugMip, 1.0);
+#elif defined(VOXY_DEBUG_TINTED_ATLAS)
+    uint debugTintedState = tintingState();
+    float debugTintAmount = debugTintedState == 2u ? 1.0 : 0.0;
+    if (debugTintedState == 1u) {
+        vec4 debugTintTest = textureLod(blockModelAtlas, texPos, 0.0);
+        if (abs(debugTintTest.r-debugTintTest.g) < 0.02
+                && abs(debugTintTest.g-debugTintTest.b) < 0.02) {
+            debugTintAmount = 1.0;
+        }
+        #ifdef VOXY_LOD_DIST_MIP
+        debugTintAmount = max(debugTintAmount,
+                smoothstep(0.25, 1.25, getAnalyticAtlasLod()));
+        #endif
+    }
+    vec4 debugTintMultiplier = mix(vec4(1.0),
+            uint2vec4RGBA(interData.z).yzwx, debugTintAmount);
+    outColour = vec4((colour * debugTintMultiplier).rgb, 1.0);
+#elif defined(VOXY_DEBUG_LIGHTING)
+    outColour = vec4(uint2vec4RGBA(interData.y).rgb, 1.0);
+#elif defined(VOXY_DEBUG_TINT_DECISION)
+    uint debugTintState = tintingState();
+    vec4 debugTintSample = textureLod(blockModelAtlas, texPos, 0.0);
+    bool debugTintApplied = debugTintState == 2u
+            || (debugTintState == 1u
+                && abs(debugTintSample.r-debugTintSample.g) < 0.02
+                && abs(debugTintSample.g-debugTintSample.b) < 0.02);
+    // Green: tint accepted. Red: a partial-tint face rejected by the
+    // grayscale test. Blue: the model declares no tint for this face.
+    outColour = debugTintApplied ? vec4(0,1,0,1)
+            : (debugTintState == 1u ? vec4(1,0,0,1) : vec4(0,0,1,1));
+#elif defined(VOXY_NO_ATLAS)
     // Already computed a debug colour up top; skip computeColour (which
     // re-samples blockModelAtlas via textureLod). Emit straight to outColour.
     outColour = colour;
 #else
     colour = computeColour(texPos, colour);
     outColour = colour;
+    #ifdef VOXY_FORCE_OPAQUE_ALPHA
+    // The Metal bridge is composited with premultiplied-alpha blending.
+    // Opaque Voxy fragments normally carry face/LOD metadata in alpha for
+    // the legacy GL post path, so expose real opacity at this boundary.
+    outColour.a = 1.0;
+    #endif
 #endif
+
+    // Metal currently skips Voxy's SSAO compute pass. Match the perceived
+    // brightness of Sodium's near terrain until that pass is ported. The
+    // define is injected only into the opaque Metal program.
+    #ifdef VOXY_LOD_BRIGHTNESS
+    outColour.rgb *= VOXY_LOD_BRIGHTNESS;
+    #endif
+
+    #ifdef USE_ENV_FOG
+    // Same distance-domain formula as NormalRenderPipeline's OpenGL final
+    // blit. The uniform colour is zeroed when fog is disabled or degenerate.
+    if (voxyFogColour.a > 0.0) {
+        float fogLerp = clamp(fma(voxyLodDistance,
+                voxyFogEndParams.x, voxyFogEndParams.y),
+                0.0, voxyFogEndParams.z);
+        outColour.rgb = mix(outColour.rgb, voxyFogColour.rgb,
+                fogLerp * voxyFogColour.a);
+    }
+    #endif
+
+    #ifdef VOXY_METAL_DEPTH_MRT
+    // Export the exact depth produced by this opaque fragment into the
+    // GL-shareable BGRA8 IOSurface in the same raster pass.  This replaces a
+    // second full-screen Metal pass at Retina resolution.  The packing is
+    // identical to MetalDepthExport and the GL compositor's decoder.
+    float voxyDepthValue = clamp(gl_FragCoord.z, 0.0, 1.0-1.0e-7);
+    vec3 voxyDepthEncoded = fract(vec3(1.0,255.0,65025.0)*voxyDepthValue);
+    voxyDepthEncoded -= voxyDepthEncoded.yzz*vec3(1.0/255.0,1.0/255.0,0.0);
+    voxyPackedDepth = vec4(voxyDepthEncoded,1.0);
+    #endif
 
     #ifdef DEBUG_RENDER
     uint hash = quadDebug*1231421+123141;

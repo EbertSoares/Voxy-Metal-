@@ -93,7 +93,31 @@ public abstract class MixinLevelRenderer implements IVoxyRenderSystemHolder {
         var instance = world.instanceIn;
         if (instance == null) throw new IllegalStateException();//in theory this could be null if is like in a test suit or something
         try {
+            String glStateBefore = voxy$captureGlState();
             this.renderer = new VoxyRenderSystem(world, instance.getServiceManager());
+            String glStateAfter = voxy$captureGlState();
+            if (!glStateBefore.equals(glStateAfter)) {
+                Logger.warn("Voxy Metal: OpenGL state changed while constructing renderer\n  before: "
+                        + glStateBefore + "\n  after:  " + glStateAfter);
+            } else {
+                Logger.info("Voxy Metal: OpenGL state preserved while constructing renderer: " + glStateAfter);
+            }
+
+            // Allocating Voxy's large Metal resources after Minecraft has
+            // created its OpenGL main target can invalidate/purge that target
+            // on Apple's unified-memory driver.  A physical window resize
+            // fixes the resulting black/corrupt first frame because Minecraft
+            // recreates the target.  Do the same deterministically here so
+            // entering a world never depends on toggling fullscreen.
+            if (me.cortex.voxy.client.core.gpu.RenderBackendFactory.get().getType()
+                    == me.cortex.voxy.client.core.gpu.BackendType.METAL) {
+                var mainTarget = net.minecraft.client.Minecraft.getInstance().getMainRenderTarget();
+                if (mainTarget != null && mainTarget.width > 0 && mainTarget.height > 0) {
+                    Logger.info("Voxy Metal: recreating Minecraft main render target after Metal resource allocation ("
+                            + mainTarget.width + "x" + mainTarget.height + ")");
+                    mainTarget.resize(mainTarget.width, mainTarget.height);
+                }
+            }
         } catch (RuntimeException e) {
             if (IrisUtil.irisShaderPackEnabled()) {
                 IrisUtil.disableIrisShaders();
@@ -102,6 +126,31 @@ public abstract class MixinLevelRenderer implements IVoxyRenderSystemHolder {
             }
         }
         instance.updateDedicatedThreads();
+    }
+
+    @Unique
+    private static String voxy$captureGlState() {
+        int[] viewport = new int[4];
+        int[] scissor = new int[4];
+        org.lwjgl.opengl.GL11C.glGetIntegerv(org.lwjgl.opengl.GL11C.GL_VIEWPORT, viewport);
+        org.lwjgl.opengl.GL11C.glGetIntegerv(org.lwjgl.opengl.GL11C.GL_SCISSOR_BOX, scissor);
+        return "drawFb=" + org.lwjgl.opengl.GL11C.glGetInteger(org.lwjgl.opengl.GL30C.GL_DRAW_FRAMEBUFFER_BINDING)
+                + ", readFb=" + org.lwjgl.opengl.GL11C.glGetInteger(org.lwjgl.opengl.GL30C.GL_READ_FRAMEBUFFER_BINDING)
+                + ", program=" + org.lwjgl.opengl.GL11C.glGetInteger(org.lwjgl.opengl.GL20C.GL_CURRENT_PROGRAM)
+                + ", vao=" + org.lwjgl.opengl.GL11C.glGetInteger(org.lwjgl.opengl.GL30C.GL_VERTEX_ARRAY_BINDING)
+                + ", array=" + org.lwjgl.opengl.GL11C.glGetInteger(org.lwjgl.opengl.GL15C.GL_ARRAY_BUFFER_BINDING)
+                + ", element=" + org.lwjgl.opengl.GL11C.glGetInteger(org.lwjgl.opengl.GL15C.GL_ELEMENT_ARRAY_BUFFER_BINDING)
+                + ", pack=" + org.lwjgl.opengl.GL11C.glGetInteger(org.lwjgl.opengl.GL21C.GL_PIXEL_PACK_BUFFER_BINDING)
+                + ", unpack=" + org.lwjgl.opengl.GL11C.glGetInteger(org.lwjgl.opengl.GL21C.GL_PIXEL_UNPACK_BUFFER_BINDING)
+                + ", activeTex=" + org.lwjgl.opengl.GL11C.glGetInteger(org.lwjgl.opengl.GL13C.GL_ACTIVE_TEXTURE)
+                + ", viewport=" + java.util.Arrays.toString(viewport)
+                + ", scissor=" + java.util.Arrays.toString(scissor)
+                + ", enabled[blend,depth,cull,scissor,stencil]="
+                + org.lwjgl.opengl.GL11C.glIsEnabled(org.lwjgl.opengl.GL11C.GL_BLEND) + ","
+                + org.lwjgl.opengl.GL11C.glIsEnabled(org.lwjgl.opengl.GL11C.GL_DEPTH_TEST) + ","
+                + org.lwjgl.opengl.GL11C.glIsEnabled(org.lwjgl.opengl.GL11C.GL_CULL_FACE) + ","
+                + org.lwjgl.opengl.GL11C.glIsEnabled(org.lwjgl.opengl.GL11C.GL_SCISSOR_TEST) + ","
+                + org.lwjgl.opengl.GL11C.glIsEnabled(org.lwjgl.opengl.GL11C.GL_STENCIL_TEST);
     }
 
 

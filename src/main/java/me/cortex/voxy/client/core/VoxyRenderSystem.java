@@ -13,6 +13,7 @@ import me.cortex.voxy.client.core.rendering.Viewport;
 import me.cortex.voxy.client.core.rendering.ViewportSelector;
 import me.cortex.voxy.client.core.rendering.bounding.BoundRenderer;
 import me.cortex.voxy.client.core.rendering.bounding.ColumnStreamedBoundStore;
+import me.cortex.voxy.client.core.rendering.bounding.MetalBoundRenderer;
 import me.cortex.voxy.client.core.rendering.bounding.StreamedBoundStore;
 import me.cortex.voxy.client.core.rendering.building.RenderGenerationService;
 import me.cortex.voxy.client.core.rendering.hierachical.AsyncNodeManager;
@@ -68,6 +69,7 @@ public class VoxyRenderSystem {
 
     private final RenderDistanceTracker renderDistanceTracker;
     private final @Nullable BoundRenderer boundOutlineRenderer;
+    private final @Nullable MetalBoundRenderer metalBoundRenderer;
     public final StreamedBoundStore visbleSectionStream = new StreamedBoundStore();
     private @Nullable ColumnStreamedBoundStore columnStreamedBoundStore;//Only used when FREX is enabled
 
@@ -119,6 +121,9 @@ public class VoxyRenderSystem {
             this.worldIn = world;
 
             this.properties = RenderProperties.getRenderProperties();
+            me.cortex.voxy.common.Logger.info("Voxy depth config: zero2One=" + this.properties.isZero2One()
+                    + " reverseZ=" + this.properties.isReverseZ()
+                    + " backend=" + me.cortex.voxy.client.core.gpu.RenderBackendFactory.get().getType());
             var backendFactory = getRenderBackendFactory();
             {
                 this.modelService = new ModelBakerySubsystem(world.getMapper());
@@ -177,6 +182,7 @@ public class VoxyRenderSystem {
             }
 
             this.boundOutlineRenderer = openGlBackend ? new BoundRenderer(this.pipeline) : null;
+            this.metalBoundRenderer = openGlBackend ? null : new MetalBoundRenderer(this.properties);
 
             Logger.info("Voxy render system created with " + this.geometryData.getMaxCapacity() + " geometry capacity, using pipeline '" + this.pipeline.getClass().getSimpleName() + "' with renderer '" + sectionRenderer.getClass().getSimpleName() + "'");
         } catch (RuntimeException e) {
@@ -264,7 +270,16 @@ public class VoxyRenderSystem {
         if (me.cortex.voxy.client.core.gpu.RenderBackendFactory.get().getType()
                 != me.cortex.voxy.client.core.gpu.BackendType.OPENGL) {
             this.pipeline.preSetup(viewport);
+            this.metalBoundRenderer.render(viewport, this.visbleSectionStream,
+                    !VoxyClient.disableSodiumChunkRender() && !IrisUtil.irisShadowActive());
             this.pipeline.runPipeline(viewport, 0, 0, viewport.width, viewport.height);
+            // Mirror of the GL postDynamic block below (minus GL state): the
+            // Metal path previously skipped all of this, which starved the
+            // upload-stream reclamation, the render-distance tracker (Voxy LOD
+            // stayed at 0 sections forever) and the model bakery (empty atlas).
+            UploadStream.INSTANCE.tick();
+            while (this.renderDistanceTracker.setCenterAndProcess(viewport.cameraX, viewport.cameraZ) && VoxyClient.isFrexActive());
+            this.modelService.tick(900_000);
             return;
         }
 
@@ -583,6 +598,9 @@ public class VoxyRenderSystem {
 
             if (this.boundOutlineRenderer != null) {
                 this.boundOutlineRenderer.free();
+            }
+            if (this.metalBoundRenderer != null) {
+                this.metalBoundRenderer.close();
             }
             this.visbleSectionStream.free();
             if (this.columnStreamedBoundStore != null) {

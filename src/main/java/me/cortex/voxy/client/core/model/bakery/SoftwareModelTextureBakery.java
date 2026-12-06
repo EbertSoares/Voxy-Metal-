@@ -42,7 +42,12 @@ import static org.lwjgl.opengl.GL13.GL_TEXTURE0;
 import static org.lwjgl.opengl.GL13.glActiveTexture;
 import static org.lwjgl.opengl.GL15C.glBindBuffer;
 import static org.lwjgl.opengl.GL21.GL_PIXEL_PACK_BUFFER;
+import static org.lwjgl.opengl.GL21.GL_PIXEL_PACK_BUFFER_BINDING;
+import static org.lwjgl.opengl.GL30C.GL_DRAW_FRAMEBUFFER;
+import static org.lwjgl.opengl.GL30C.GL_DRAW_FRAMEBUFFER_BINDING;
 import static org.lwjgl.opengl.GL30C.GL_FRAMEBUFFER;
+import static org.lwjgl.opengl.GL30C.GL_READ_FRAMEBUFFER;
+import static org.lwjgl.opengl.GL30C.GL_READ_FRAMEBUFFER_BINDING;
 import static org.lwjgl.opengl.GL30C.glBindFramebuffer;
 
 public class SoftwareModelTextureBakery {
@@ -74,6 +79,9 @@ public class SoftwareModelTextureBakery {
 
         glFlush();
         glFinish();
+        int previousReadFramebuffer = glGetInteger(GL_READ_FRAMEBUFFER_BINDING);
+        int previousDrawFramebuffer = glGetInteger(GL_DRAW_FRAMEBUFFER_BINDING);
+        int previousPixelPackBuffer = glGetInteger(GL_PIXEL_PACK_BUFFER_BINDING);
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
         glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
         int previousActiveTexture = glGetInteger(GL_ACTIVE_TEXTURE);
@@ -102,6 +110,9 @@ public class SoftwareModelTextureBakery {
             glPixelStorei(GL_PACK_ALIGNMENT, previousAlignment);
             glBindTexture(GL_TEXTURE_2D, previousTexture);
             glActiveTexture(previousActiveTexture);
+            glBindBuffer(GL_PIXEL_PACK_BUFFER, previousPixelPackBuffer);
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, previousReadFramebuffer);
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, previousDrawFramebuffer);
         }
         this.rasterizer.setSamplerTexture(texture, width, height);
     }

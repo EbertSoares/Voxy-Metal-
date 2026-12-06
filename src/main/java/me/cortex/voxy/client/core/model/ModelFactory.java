@@ -136,7 +136,9 @@ public class ModelFactory {
         this.mapper = mapper;
         this.storage = storage;
         this.bakery2 = new SoftwareModelTextureBakery();
-        this.bakery2.setupTexture();
+        if (!"1".equals(System.getenv("VOXY_SKIP_ATLAS_READ"))) {
+            this.bakery2.setupTexture();
+        }
 
         this.metadataCache = new long[1<<16];
         this.fluidStateLUT = new int[1<<16];

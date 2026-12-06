@@ -11,6 +11,11 @@ public class MixinRenderRegionManager {
     @ModifyArg(method = "uploadResults(Lnet/caffeinemc/mods/sodium/client/gl/device/CommandList;Lnet/caffeinemc/mods/sodium/client/render/chunk/region/RenderRegion;Ljava/util/Collection;Lnet/caffeinemc/mods/sodium/client/render/chunk/UniformBufferManager;)V", at = @At(value = "INVOKE", target = "Lnet/caffeinemc/mods/sodium/client/render/chunk/region/RenderRegionManager$PendingSectionMeshUpload;<init>(Lnet/caffeinemc/mods/sodium/client/render/chunk/RenderSection;ILnet/caffeinemc/mods/sodium/client/render/chunk/data/BuiltSectionMeshParts;Lnet/caffeinemc/mods/sodium/client/render/chunk/terrain/TerrainRenderPass;Lnet/caffeinemc/mods/sodium/client/gl/arena/PendingUpload;)V"), remap = false, index = 1)
     private int voxy$cancelFade(int original) {
         if (original == -1) return original;
+        // Sodium interprets a negative relative build time as "fully visible".
+        // Letting newly uploaded chunks keep their build timestamp activates
+        // Sodium's fog-coloured chunk fade. Against Voxy's distant terrain it
+        // appears as a bright wave moving across the map, so Voxy deliberately
+        // disables that independent transition on every backend.
         var vrs = IVoxyRenderSystemHolder.getNullable();
         if (vrs==null) {
             return original;

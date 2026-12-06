@@ -19,6 +19,7 @@ public final class MetalFormatUtil {
 
     // Metal Pixel Format constants (MTLPixelFormat enum values)
     public static final int MTLPixelFormatRGBA8Unorm     = 70;
+    public static final int MTLPixelFormatBGRA8Unorm     = 80;
     public static final int MTLPixelFormatRGBA8Uint      = 73;
     public static final int MTLPixelFormatR32Uint        = 53;
     public static final int MTLPixelFormatR32Float       = 55;
@@ -28,6 +29,15 @@ public final class MetalFormatUtil {
     public static final int MTLPixelFormatDepth32Float_Stencil8 = 260;
 
     /**
+     * Sentinel internal-format meaning "BGRA8, matching the IOSurface bridge"
+     * (MTLPixelFormatBGRA8Unorm). There is no GL internalformat named BGRA8;
+     * this reuses the GL_BGRA enum value (0x80E1) purely as a tag inside
+     * GraphicsPipelineDesc.colorAttachmentFormat on the Metal path. Never pass
+     * it to a real GL call — GL call sites keep using GL_RGBA8.
+     */
+    public static final int GL_BGRA8_BRIDGE = 0x80E1;
+
+    /**
      * Converts an OpenGL internal format to a Metal pixel format.
      * @param glFormat OpenGL internal format (e.g. GL_RGBA8, GL_R32UI)
      * @return MTLPixelFormat value
@@ -35,6 +45,7 @@ public final class MetalFormatUtil {
     public static int glFormatToMetal(int glFormat) {
         return switch (glFormat) {
             case GL_RGBA8 -> MTLPixelFormatRGBA8Unorm;
+            case GL_BGRA8_BRIDGE -> MTLPixelFormatBGRA8Unorm;
             case GL_R32UI -> MTLPixelFormatR32Uint;
             case GL_R32F -> MTLPixelFormatR32Float;
             case GL_R8UI -> MTLPixelFormatR8Uint;
@@ -56,7 +67,7 @@ public final class MetalFormatUtil {
     public static long bytesPerPixel(int glFormat) {
         return switch (glFormat) {
             case GL_R8UI -> 1;
-            case GL_RGBA8, GL_R32UI, GL_R32F,
+            case GL_RGBA8, GL_BGRA8_BRIDGE, GL_R32UI, GL_R32F,
                  GL_DEPTH_COMPONENT24, GL_DEPTH24_STENCIL8,
                  GL_DEPTH_COMPONENT32, GL_DEPTH_COMPONENT32F -> 4;
             default -> throw new IllegalArgumentException(
